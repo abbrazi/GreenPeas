@@ -47,7 +47,7 @@ else()
   set(GP_EXT cpp)
 endif()
 
-target_link_libraries(libgp INTERFACE libstim tesseract_lib pugixml::pugixml)
+target_link_libraries(libgp INTERFACE libstim tesseract_lib)
 
 target_include_directories(
   libgp

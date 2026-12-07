@@ -6,7 +6,6 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 /// Project headers
 #include "GreenPeas/Common.hpp"
@@ -14,9 +13,6 @@
 #include "GreenPeas/Core/Vector.hpp"
 #include "GreenPeas/Core/Words.hpp"
 #include "GreenPeas/Policies/Storage/Host.hpp"
-
-/// Third-party headers
-#include "pugixml.hpp"
 
 namespace gp {
 
@@ -35,15 +31,6 @@ struct STCoord {
     return t * numNodesPerLayer + s;
   }
 };
-
-/// @brief Serialize a pugixml document to a UTF-8 string.
-/// @param doc XML document to serialize.
-/// @return Pretty-printed XML as a UTF-8 string.
-HOST inline auto toString(const pugi::xml_document &doc) -> std::string {
-  std::ostringstream stream;
-  doc.save(stream, "  ");
-  return stream.str();
-}
 
 /// @brief Space-time error propagation graph (STEPG).
 ///
@@ -146,68 +133,19 @@ struct STEPG {
     pOld = (1 - pNew) * pOld + (1 - pOld) * pNew;
   }
 
-  /// @brief Serialize the STEPG to GraphML.
-  /// @return GraphML XML document as a UTF-8 string.
-  HOST auto getXML() const -> std::string {
-    pugi::xml_document doc;
-
-    auto declaration = doc.append_child(pugi::node_declaration);
-    declaration.append_attribute("version") = "1.0";
-    declaration.append_attribute("encoding") = "UTF-8";
-
-    auto graphml = doc.append_child("graphml");
-    graphml.append_attribute("xmlns") = "http://graphml.graphdrawing.org/xmlns";
-
-    auto appendKey = [&](const char *id,
-                         const char *forWhat,
-                         const char *name,
-                         const char *type) {
-      auto key = graphml.append_child("key");
-      key.append_attribute("id") = id;
-      key.append_attribute("for") = forWhat;
-      key.append_attribute("attr.name") = name;
-      key.append_attribute("attr.type") = type;
-    };
-
-    appendKey("d0", "node", "x", "long");
-    appendKey("d1", "node", "y", "long");
-
-    auto graphNode = graphml.append_child("graph");
-    graphNode.append_attribute("id") = "G";
-    graphNode.append_attribute("edgedefault") = "directed";
-
-    auto appendData = [](pugi::xml_node parent, const char *key, auto value) {
-      auto data = parent.append_child("data");
-      data.append_attribute("key") = key;
-      data.text().set(value);
-    };
-
-    // Flag non-zero-degree nodes.
-    std::vector<bool> connected(numNodes, false);
+  /// @brief Serialize the STEPG to MTX.
+  /// @return Coordinate-pattern MTX. Indices are 1-based.
+  HOST auto toMtx() const -> std::string {
+    uint64_t nnz = 0;
     for (uint32_t source = 0; source < numNodes; ++source) {
       const auto targets = graph[source];
-      const auto target0 = getLower(targets);
-      const auto target1 = getUpper(targets);
-
-      if (target0 != UINT32_MAX) {
-        connected[source] = connected[target0] = true;
-      }
-
-      if (target1 != UINT32_MAX) {
-        connected[source] = connected[target1] = true;
-      }
+      nnz += (getLower(targets) != UINT32_MAX);
+      nnz += (getUpper(targets) != UINT32_MAX);
     }
 
-    for (uint32_t i = 0; i < numNodes; ++i) {
-      if (!connected[i]) {
-        continue;
-      }
-
-      auto node = graphNode.append_child("node");
-      node.append_attribute("id") = i;
-      appendData(node, "d0", i % numNodesPerLayer);
-      appendData(node, "d1", i / numNodesPerLayer);
-    }
+    std::ostringstream stream;
+    stream << "%%MatrixMarket matrix coordinate pattern general\n";
+    stream << numNodes << ' ' << numNodes << ' ' << nnz << '\n';
 
     for (uint32_t source = 0; source < numNodes; ++source) {
       const auto targets = graph[source];
@@ -215,19 +153,15 @@ struct STEPG {
       const auto target1 = getUpper(targets);
 
       if (target0 != UINT32_MAX) {
-        auto edge = graphNode.append_child("edge");
-        edge.append_attribute("source") = source;
-        edge.append_attribute("target") = target0;
+        stream << (source + 1) << ' ' << (target0 + 1) << '\n';
       }
 
       if (target1 != UINT32_MAX) {
-        auto edge = graphNode.append_child("edge");
-        edge.append_attribute("source") = source;
-        edge.append_attribute("target") = target1;
+        stream << (source + 1) << ' ' << (target1 + 1) << '\n';
       }
     }
 
-    return toString(doc);
+    return stream.str();
   }
 };
 

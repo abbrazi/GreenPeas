@@ -210,7 +210,7 @@ static void testSTEPGMergeProbabilities() {
   REQUIRE(stepg.probs[index] == 0.625);
 }
 
-static void testSTEPGGetXML() {
+static void testSTEPGToMtx() {
   STEPG stepg(3, 5);
 
   // Persistent flows
@@ -231,117 +231,41 @@ static void testSTEPGGetXML() {
   stepg.addFlow({0, 1}, {1, 2});
   stepg.addFlow({2, 1}, {3, 2});
 
-  const std::string expected = R"(<?xml version="1.0" encoding="UTF-8"?>
-<graphml xmlns="http://graphml.graphdrawing.org/xmlns">
-  <key id="d0" for="node" attr.name="x" attr.type="long" />
-  <key id="d1" for="node" attr.name="y" attr.type="long" />
-  <graph id="G" edgedefault="directed">
-    <node id="0">
-      <data key="d0">0</data>
-      <data key="d1">0</data>
-    </node>
-    <node id="1">
-      <data key="d0">1</data>
-      <data key="d1">0</data>
-    </node>
-    <node id="2">
-      <data key="d0">2</data>
-      <data key="d1">0</data>
-    </node>
-    <node id="3">
-      <data key="d0">3</data>
-      <data key="d1">0</data>
-    </node>
-    <node id="4">
-      <data key="d0">4</data>
-      <data key="d1">0</data>
-    </node>
-    <node id="5">
-      <data key="d0">0</data>
-      <data key="d1">1</data>
-    </node>
-    <node id="6">
-      <data key="d0">1</data>
-      <data key="d1">1</data>
-    </node>
-    <node id="7">
-      <data key="d0">2</data>
-      <data key="d1">1</data>
-    </node>
-    <node id="8">
-      <data key="d0">3</data>
-      <data key="d1">1</data>
-    </node>
-    <node id="9">
-      <data key="d0">4</data>
-      <data key="d1">1</data>
-    </node>
-    <node id="10">
-      <data key="d0">0</data>
-      <data key="d1">2</data>
-    </node>
-    <node id="11">
-      <data key="d0">1</data>
-      <data key="d1">2</data>
-    </node>
-    <node id="12">
-      <data key="d0">2</data>
-      <data key="d1">2</data>
-    </node>
-    <node id="13">
-      <data key="d0">3</data>
-      <data key="d1">2</data>
-    </node>
-    <node id="14">
-      <data key="d0">4</data>
-      <data key="d1">2</data>
-    </node>
-    <edge source="0" target="5" />
-    <edge source="1" target="6" />
-    <edge source="2" target="7" />
-    <edge source="2" target="6" />
-    <edge source="3" target="8" />
-    <edge source="4" target="9" />
-    <edge source="4" target="8" />
-    <edge source="5" target="10" />
-    <edge source="5" target="11" />
-    <edge source="6" target="11" />
-    <edge source="7" target="12" />
-    <edge source="7" target="13" />
-    <edge source="8" target="13" />
-    <edge source="9" target="14" />
-  </graph>
-</graphml>
+  const std::string expected =
+      R"(%%MatrixMarket matrix coordinate pattern general
+15 15 14
+1 6
+2 7
+3 8
+3 7
+4 9
+5 10
+5 9
+6 11
+6 12
+7 12
+8 13
+8 14
+9 14
+10 15
 )";
 
-  REQUIRE(stepg.getXML() == expected);
+  REQUIRE(stepg.toMtx() == expected);
 }
 
-static void testSTEPGGetXMLSkipsZeroDegreeNodes() {
+static void testSTEPGToMtxKeepsDimensionWithIsolatedNodes() {
   STEPG stepg(2, 3);
 
-  // Only s = 0 carries a flow, so s = 1 and s = 2 are left out.
+  // Only s = 0 carries a flow. The other nodes stay in the matrix dimension.
   stepg.addFlow({0, 0}, {0, 1});
 
-  const std::string expected = R"(<?xml version="1.0" encoding="UTF-8"?>
-<graphml xmlns="http://graphml.graphdrawing.org/xmlns">
-  <key id="d0" for="node" attr.name="x" attr.type="long" />
-  <key id="d1" for="node" attr.name="y" attr.type="long" />
-  <graph id="G" edgedefault="directed">
-    <node id="0">
-      <data key="d0">0</data>
-      <data key="d1">0</data>
-    </node>
-    <node id="3">
-      <data key="d0">0</data>
-      <data key="d1">1</data>
-    </node>
-    <edge source="0" target="3" />
-  </graph>
-</graphml>
+  const std::string expected =
+      R"(%%MatrixMarket matrix coordinate pattern general
+6 6 1
+1 4
 )";
 
-  REQUIRE(stepg.getXML() == expected);
+  REQUIRE(stepg.toMtx() == expected);
 }
 
 auto main() -> int {
@@ -376,9 +300,9 @@ auto main() -> int {
   // STEPG::mergeProbabilities
   testSTEPGMergeProbabilities();
 
-  // STEPG::getXML
-  testSTEPGGetXML();
-  testSTEPGGetXMLSkipsZeroDegreeNodes();
+  // STEPG::toMtx
+  testSTEPGToMtx();
+  testSTEPGToMtxKeepsDimensionWithIsolatedNodes();
 
   // All tests passed!
   return 0;
