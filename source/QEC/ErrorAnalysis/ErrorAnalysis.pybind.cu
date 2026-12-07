@@ -85,8 +85,8 @@ void bindErrorAnalysis(py::module_ &error_analysis) {
            }),
            py::arg("circuit"),
            py::arg("correlation_level") = CorrelationLevel::L2)
-      .def("get_xml", [](const HostCircuitVariant &circuit) {
-        return std::visit([](const auto &native) { return native.getXML(); },
+      .def("to_mtx", [](const HostCircuitVariant &circuit) {
+        return std::visit([](const auto &native) { return native.toMtx(); },
                           circuit);
       });
 

@@ -487,9 +487,9 @@ struct Circuit {
     return native;
   }
 
-  /// @brief Serialize the circuit STEPG to GraphML.
-  /// @return GraphML XML document as a UTF-8 string.
-  HOST auto getXML() const -> std::string { return stepg.getXML(); }
+  /// @brief Serialize the circuit STEPG to MTX.
+  /// @return Coordinate-pattern MTX. Indices are 1-based.
+  HOST auto toMtx() const -> std::string { return stepg.toMtx(); }
 };
 
 } // namespace gp
