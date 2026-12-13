@@ -13,6 +13,7 @@
 #include "GreenPeas/Core/Vector.hpp"
 #include "GreenPeas/Core/Words.hpp"
 #include "GreenPeas/Policies/Data/Layout.hpp"
+#include "GreenPeas/QEC/ErrorAnalysis/Workspace.hpp"
 
 namespace gp {
 
@@ -142,6 +143,60 @@ struct CUDAErrorClassReducer {
     auto p1 = thrust::get<1>(b);
     auto p = (1 - p1) * p0 + (1 - p0) * p1;
     return thrust::make_tuple(thrust::get<0>(a), p);
+  }
+};
+
+/// @brief Count unpadded targets for each reduced class and the scan sentinel.
+struct CUDAClassTargetCounter {
+  /// @brief Fixed-width target indices, padded with UINT32_MAX.
+  CUDAMatrixView<uint32_t> classes;
+
+  /// @brief Representative source row for each reduced class.
+  CUDAVectorView<uint32_t> rows;
+
+  /// @brief One count per class followed by a zero for the exclusive scan.
+  CUDAVectorView<uint32_t> counts;
+
+  DEVICE FORCE_INLINE void operator()(uint32_t row) const {
+    if (row == rows.size) {
+      counts[row] = 0;
+      return;
+    }
+
+    const uint32_t source = rows[row];
+    uint32_t count = 0;
+    while (count < classes.dimensions.numCols &&
+           classes(source, count) != UINT32_MAX) {
+      ++count;
+    }
+    counts[row] = count;
+  }
+};
+
+/// @brief Write each reduced class into its range of Stim targets.
+struct CUDAClassTargetPacker {
+  /// @brief Fixed-width target indices before reduction.
+  CUDAMatrixView<uint32_t> classes;
+
+  /// @brief Representative source row for each reduced class.
+  CUDAVectorView<uint32_t> rows;
+
+  /// @brief Exclusive scan of the class target counts.
+  CUDAVectorView<uint32_t> offsets;
+
+  /// @brief Contiguous output shared by all classes.
+  CUDAVectorView<stim::DemTarget> targets;
+
+  /// @brief Convert detector and observable indices to Stim targets.
+  DemTargetEncoder encode;
+
+  DEVICE FORCE_INLINE void operator()(uint32_t row) const {
+    const uint32_t source = rows[row];
+    const uint32_t first = offsets[row];
+    const uint32_t end = offsets[row + 1];
+    for (uint32_t target = first; target < end; ++target) {
+      targets[target] = encode(classes(source, target - first));
+    }
   }
 };
 

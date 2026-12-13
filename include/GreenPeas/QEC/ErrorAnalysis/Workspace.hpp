@@ -167,28 +167,39 @@ struct ErrorWorkspace {
   }
 };
 
-/// @brief Encode a detector or observable index as a Stim DEM target.
+/// @brief Encode the shared detector/observable index space on host or device.
 struct DemTargetEncoder {
   uint32_t numDetectors;
-  // Read the observable flag once per export.
+  // Ask Stim for the observable flag on the host before launching a kernel.
   uint64_t observableFlag = stim::DemTarget::observable_id(0).data;
 
-  HOST FORCE_INLINE auto operator()(uint32_t index) const -> stim::DemTarget {
+  HOST DEVICE FORCE_INLINE auto operator()(uint32_t index) const
+      -> stim::DemTarget {
     return {index < numDetectors ? uint64_t{index}
                                  : observableFlag | (index - numDetectors)};
   }
 };
 
+/// @brief Class i occupies targets[offsets[i]..offsets[i + 1]).
+template <typename Storage>
+struct PackedClassWorkspace {
+  Vector<uint32_t, uint32_t, Storage> offsets{0};
+  Vector<uint32_t, stim::DemTarget, Storage> targets{0};
+};
+
 /// @brief Host-side reduced detector-error hypergraph buffers.
 /// @tparam Layout Layout policy for the class matrix.
 /// @tparam W Maximum packed class width.
-/// @tparam TransferStorage Host storage for the transferred probabilities.
+/// @tparam TransferStorage Host storage for packed outputs and probabilities.
 template <typename Layout,
           size_t W = 32,
           typename TransferStorage = HostStorage>
 struct HypergraphWorkspace {
-  /// @brief Packed detector/observable indices per error class.
+  /// @brief Fixed-width fallback, allocated only for dense exports.
   Matrix<uint32_t, uint32_t, HostStorage, Layout> classes{0, W};
+
+  /// @brief Variable-width output. Empty offsets select the dense classes.
+  PackedClassWorkspace<TransferStorage> packed;
 
   /// @brief Probability of each error class.
   Vector<uint32_t, double, TransferStorage> probabilities{0};
@@ -196,15 +207,22 @@ struct HypergraphWorkspace {
   /// @brief Number of unique error classes.
   uint32_t numClasses{};
 
-  /// @brief Size the host buffers for the reduced classes, reusing capacity.
+  /// @brief Start a new export, retaining capacity across changes of format.
   HOST void reset(uint32_t count) {
-    if (count > classes.maxDimensions.numRows) {
-      classes = decltype(classes)(count, W);
-    } else {
-      classes.fitto(count, W);
-    }
     probabilities.resizeForOverwrite(count);
     numClasses = count;
+    classes.fitto(0, W);
+    packed.offsets.fitto(0);
+    packed.targets.fitto(0);
+  }
+
+  /// @brief Size the fixed-width fallback only when packing is skipped.
+  HOST void prepareDenseClasses() {
+    if (numClasses > classes.maxDimensions.numRows) {
+      classes = decltype(classes)(numClasses, W);
+    } else {
+      classes.fitto(numClasses, W);
+    }
   }
 
   /// @brief Build a Stim detector error model from the compiled hypergraph.
@@ -212,14 +230,41 @@ struct HypergraphWorkspace {
   HOST auto toDetectorErrorModel(uint32_t numDetectors) const
       -> stim::DetectorErrorModel {
     stim::DetectorErrorModel dem;
-    if (numClasses == 0) {
+    const bool isPacked = packed.offsets.size != 0;
+    if (numClasses == 0 || (isPacked && packed.targets.size == 0)) {
       return dem;
     }
 
-    // Instructions reference the DEM's own buffers after the driver is reused.
     dem.instructions.reserve(numClasses);
     const auto args = dem.arg_buf.take_copy(
         std::span<const double>{probabilities.data, numClasses});
+
+    // Store only spans into the DEM's buffers so the driver can be reused.
+    const auto appendError = [&](size_t row,
+                                 stim::SpanRef<const stim::DemTarget> targets) {
+      if (targets.empty()) {
+        return;
+      }
+      // The encoder only emits detectors and observables, never separators.
+      const double &p = args[row];
+      if (!(p >= 0 && p <= 1)) {
+        throw std::invalid_argument("Invalid error probability: " +
+                                    std::to_string(p));
+      }
+      dem.instructions.push_back(
+          {&p, targets, {}, stim::DemInstructionType::DEM_ERROR});
+    };
+
+    if (isPacked) {
+      const stim::SpanRef<const stim::DemTarget> targets =
+          dem.target_buf.take_copy(std::span<const stim::DemTarget>{
+              packed.targets.data, packed.targets.size});
+      const auto *offsets = packed.offsets.data;
+      for (size_t row = 0; row < numClasses; ++row) {
+        appendError(row, targets.sub(offsets[row], offsets[row + 1]));
+      }
+      return dem;
+    }
 
     const DemTargetEncoder encode{numDetectors};
     dem.target_buf.ensure_available(numClasses * W);
@@ -231,19 +276,7 @@ struct HypergraphWorkspace {
         }
         dem.target_buf.append_tail(encode(d));
       }
-      const auto targets = dem.target_buf.commit_tail();
-      if (targets.empty()) {
-        continue;
-      }
-
-      // Targets are always detectors or observables. Validate the probability.
-      const double &p = args[row];
-      if (!(p >= 0 && p <= 1)) {
-        throw std::invalid_argument("Invalid error probability: " +
-                                    std::to_string(p));
-      }
-      dem.instructions.push_back(
-          {&p, targets, {}, stim::DemInstructionType::DEM_ERROR});
+      appendError(row, dem.target_buf.commit_tail());
     }
 
     return dem;

@@ -61,13 +61,10 @@ struct Driver {
   /// @brief Host-side reduced detector-error hypergraph.
   HypergraphWorkspace<Layout, W, TransferStorage> model;
 
-  /// @brief CUB temporary storage size for radix sort.
-  size_t sortBytes{};
+  /// @brief Device staging buffers for variable-width class output.
+  PackedClassWorkspace<Storage> packedClasses;
 
-  /// @brief CUB temporary storage size for reduce-by-key.
-  size_t reduceBytes{};
-
-  /// @brief Scratch buffer sized for sort/reduce.
+  /// @brief Shared temporary storage for sorting, reduction and packing.
   Scratchpad<Storage> scratchpad;
 
   /// @brief Construct a driver around an existing SM circuit.
@@ -101,17 +98,14 @@ struct Driver {
             scratchpad.getView()};
   }
 
-  /// @brief Query and cache CUB scratch sizes; return max bytes needed.
-  /// @return `max(sortBytes, reduceBytes)`.
+  /// @brief Query the shared scratch size for the current workspace.
+  /// @return Maximum compute scratch size in bytes.
   HOST auto getScratchpadSize() -> uint32_t {
     if (error.hashes.a.size == 0) {
       return 0;
     }
 
-    auto view = getView();
-
-    return Compute::getScratchpadSize(
-        view, error.hashes.a.size, sortBytes, reduceBytes);
+    return Compute::getScratchpadSize(getView(), error.hashes.a.size);
   }
 
   /// @brief Clear sensitivity and error workspaces for reuse.
@@ -131,7 +125,7 @@ struct Driver {
     scratchpad.fitto(getScratchpadSize());
   }
 
-  /// @brief Run the compute pipeline that builds reduced error classes.
+  /// @brief Build reduced error classes and copy them to the host.
   /// @param parameters Circuit parameters for the current compile.
   HOST void runComputePipeline(CircuitParameters<Level> parameters) {
     auto world = getView();
@@ -145,9 +139,9 @@ struct Driver {
     Compute::scatterInitialSensitivities(world, nMeasurements, nWordsPerNode);
     Compute::genSensitivities(world, nLayers, nNodesPerLayer, nWordsPerNode);
     Compute::template genErrorClasses<W>(world, nNodes, nWordsPerNode);
-    Compute::sortErrorClasses(world, nNodes, sortBytes);
+    Compute::sortErrorClasses(world, nNodes);
     Compute::permuteErrorProbabilities(world, nNodes);
-    Compute::reduceErrorClasses(world, nNodes, reduceBytes);
+    Compute::reduceErrorClasses(world, nNodes);
 
     // Sorting can swap the index buffers. Keep the post-sort view.
     gatherReducedClasses(world);
@@ -168,13 +162,21 @@ struct Driver {
       return;
     }
 
-    // The reduced row count is also the column-major output stride.
-    world.error.classes.b.dimensions = model.classes.dimensions;
-    Compute::gatherFinalErrorClasses(world, numClasses, W);
-    Storage::copyTo(model.classes.data,
-                    world.error.classes.b.data,
-                    model.classes.dimensions.size(),
-                    HostStorage{});
+    // Only the first numClasses indices identify reduced rows.
+    world.error.indices.b.size = numClasses;
+    const uint32_t numDetectors = circuit.parameters.numDetectors;
+    if (!Compute::tryGatherPackedErrorClasses(
+            world, packedClasses, model.packed, numDetectors)) {
+      model.prepareDenseClasses();
+
+      // The reduced row count is also the column-major output stride.
+      world.error.classes.b.dimensions = model.classes.dimensions;
+      Compute::gatherFinalErrorClasses(world, numClasses, W);
+      Storage::copyTo(model.classes.data,
+                      world.error.classes.b.data,
+                      model.classes.dimensions.size(),
+                      HostStorage{});
+    }
     Storage::copyTo(model.probabilities.data,
                     world.error.probabilities.a.data,
                     numClasses,

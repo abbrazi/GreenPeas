@@ -62,6 +62,37 @@ def test_driver_reuse(level: CorrelationLevel) -> None:
     assert actual == expected
 
 
+def measurement_circuit(count: int, p: float) -> stim.Circuit:
+    """Give each measurement a distinct class, including one full 32-target row."""
+    circuit = stim.Circuit()
+    circuit.append("M", range(count), p)
+    for offset in range(-count, 0):
+        circuit.append("DETECTOR", [stim.target_rec(offset)])
+    for _ in range(30):
+        circuit.append("DETECTOR", [stim.target_rec(-1)])
+    circuit.append("OBSERVABLE_INCLUDE", [stim.target_rec(-1)], 0)
+    circuit.append("OBSERVABLE_INCLUDE", [stim.target_rec(-2)], 1)
+    return circuit
+
+
+def test_driver_reuse_between_packed_and_dense_exports() -> None:
+    # The empty class adds one to the count. Exercise both sides of 4096.
+    large = measurement_circuit(4095, 0.125)
+    small = measurement_circuit(4094, 0.25)
+    changed = measurement_circuit(4095, 0.375)
+    driver = get_driver(large, correlation_level=CorrelationLevel.L2)
+
+    packed = driver.compile_detector_error_model()
+    dense = driver.compile_detector_error_model(small)
+    repacked = driver.compile_detector_error_model(changed)
+
+    # Compare after reuse to catch spans pointing into overwritten workspace.
+    # Stim orders by target and GreenPeas orders by class hash.
+    for circuit, actual in [(large, packed), (small, dense), (changed, repacked)]:
+        expected = circuit.detector_error_model()
+        assert sorted(actual, key=str) == sorted(expected, key=str)
+
+
 def test_class_width_limit_and_reuse() -> None:
     circuit = stim.Circuit("M(0.125) 0") + 32 * stim.Circuit("DETECTOR rec[-1]")
     too_wide = circuit + stim.Circuit("DETECTOR rec[-1]")

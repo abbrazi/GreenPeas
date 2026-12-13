@@ -16,6 +16,7 @@
 /// Project headers
 #include "GreenPeas/Common.hpp"
 #include "GreenPeas/Policies/Compute/CUDAHandlers.hpp"
+#include "GreenPeas/QEC/ErrorAnalysis/Workspace.hpp"
 
 namespace gp {
 
@@ -54,16 +55,16 @@ GLOBAL void backwardsLayerTraversalKernel(CUDAGraphView graph,
   }
 }
 
-/// @brief Kernel: invoke @p handle once per node in `[0, numNodes)`.
-/// @tparam Handler Callable invoked as `handle(node)`.
-/// @param numNodes Number of nodes to visit.
-/// @param handle Per-node functor.
+/// @brief Invoke @p handle once per index in `[0, count)`.
+/// @tparam Handler Callable invoked as `handle(index)`.
+/// @param count Number of items to visit.
+/// @param handle Per-item functor.
 template <typename Handler>
-GLOBAL void monolithicTraversalKernel(uint32_t numNodes, Handler handle) {
-  const uint32_t node = blockIdx.x * blockDim.x + threadIdx.x;
+GLOBAL void monolithicTraversalKernel(uint32_t count, Handler handle) {
+  const uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
 
-  if (node < numNodes) {
-    handle(node);
+  if (index < count) {
+    handle(index);
   }
 }
 
@@ -147,6 +148,9 @@ GLOBAL void gatherKernel(CUDAVectorView<ValueT> from,
 
 /// @brief CUDA compute policy for the error-analysis pipeline.
 struct CUDACompute {
+  // Below this size the extra scan and transfer can outweigh packing savings.
+  static constexpr uint32_t minPackedClasses = 4096;
+
   /// @brief Launch cooperative backwards layer traversal.
   /// @tparam Handler Callable invoked as `handle(node, word, neighbors)`.
   /// @param graph Non-owning STEPG adjacency view.
@@ -194,19 +198,19 @@ struct CUDACompute {
     }
   }
 
-  /// @brief Launch one-thread-per-node traversal.
-  /// @tparam Handler Callable invoked as `handle(node)`.
-  /// @param numNodes Number of nodes to visit.
-  /// @param handle Per-node functor.
+  /// @brief Launch one thread per item.
+  /// @tparam Handler Callable invoked as `handle(index)`.
+  /// @param count Number of items to visit.
+  /// @param handle Per-item functor.
   template <typename Handler>
-  HOST static void monolithicTraversal(uint32_t numNodes, Handler handle) {
-    if (numNodes == 0) {
+  HOST static void monolithicTraversal(uint32_t count, Handler handle) {
+    if (count == 0) {
       return;
     }
     constexpr uint32_t threadsPerBlock = 256;
-    const uint32_t blocks = 1 + (numNodes - 1) / threadsPerBlock;
+    const uint32_t blocks = 1 + (count - 1) / threadsPerBlock;
 
-    monolithicTraversalKernel<<<blocks, threadsPerBlock>>>(numNodes, handle);
+    monolithicTraversalKernel<<<blocks, threadsPerBlock>>>(count, handle);
     if (const auto status = cudaGetLastError(); status != cudaSuccess) {
       throw std::runtime_error(std::string("monolithicTraversalKernel: ") +
                                cudaGetErrorString(status));
@@ -312,19 +316,19 @@ struct CUDACompute {
   /// @param valsB Alternate value buffer.
   /// @param numItems Number of key-value pairs.
   /// @param scratch CUB temporary storage (null to query size).
-  /// @param bytes In/out CUB temporary storage size in bytes.
+  /// @return Temporary storage size reported by CUB, in bytes.
   template <typename KeyT, typename ValT>
-  HOST static void sort(CUDAVectorView<KeyT> &keysA,
+  HOST static auto sort(CUDAVectorView<KeyT> &keysA,
                         CUDAVectorView<KeyT> &keysB,
                         CUDAVectorView<ValT> &valsA,
                         CUDAVectorView<ValT> &valsB,
                         uint32_t numItems,
-                        CUDAVectorView<uint8_t> scratch,
-                        size_t &bytes) {
+                        CUDAVectorView<uint8_t> scratch) -> size_t {
     // Wrap in double buffers
     cub::DoubleBuffer<KeyT> keys(keysA.data, keysB.data);
     cub::DoubleBuffer<ValT> vals(valsA.data, valsB.data);
 
+    size_t bytes = scratch.size;
     const auto status = cub::DeviceRadixSort::SortPairs(
         scratch.data, bytes, keys, vals, numItems);
     if (status != cudaSuccess) {
@@ -340,6 +344,7 @@ struct CUDACompute {
     // Sync vals, result in buffer A
     valsA.data = vals.Current();
     valsB.data = vals.Alternate();
+    return bytes;
   }
 
   /// @brief Reduce-by-key via CUB; writes run count to @p numRuns.
@@ -357,9 +362,9 @@ struct CUDACompute {
   /// @param handle Binary reduction operator.
   /// @param numItems Number of input items.
   /// @param scratch CUB temporary storage (null to query size).
-  /// @param bytes In/out CUB temporary storage size in bytes.
+  /// @return Temporary storage size reported by CUB, in bytes.
   template <typename KeyT, typename ValT, typename ExtT, typename Handler>
-  HOST static void reduce(CUDAVectorView<KeyT> &keysA,
+  HOST static auto reduce(CUDAVectorView<KeyT> &keysA,
                           CUDAVectorView<KeyT> &keysB,
                           CUDAVectorView<ValT> &valsA,
                           CUDAVectorView<ValT> &valsB,
@@ -368,14 +373,14 @@ struct CUDACompute {
                           CUDAScalarView<uint32_t> numRuns,
                           Handler handle,
                           uint32_t numItems,
-                          CUDAVectorView<uint8_t> scratch,
-                          size_t &bytes) {
+                          CUDAVectorView<uint8_t> scratch) -> size_t {
     // Create I/O iterators
     auto zipi =
         thrust::make_zip_iterator(thrust::make_tuple(valsA.data, extsA.data));
     auto zipo =
         thrust::make_zip_iterator(thrust::make_tuple(valsB.data, extsB.data));
 
+    size_t bytes = scratch.size;
     const auto status = cub::DeviceReduce::ReduceByKey(scratch.data,
                                                        bytes,
                                                        keysA.data,
@@ -389,43 +394,47 @@ struct CUDACompute {
       throw std::runtime_error(std::string("cub::DeviceReduce::ReduceByKey: ") +
                                cudaGetErrorString(status));
     }
+    return bytes;
   }
 
-  /// @brief Query CUB scratch sizes for sort and reduce; return max bytes.
+  /// @brief Compute an in-place exclusive prefix sum.
+  /// @param values Counts to replace with their starting offsets.
+  /// @param scratch CUB temporary storage (null to query size).
+  /// @return Temporary storage size reported by CUB, in bytes.
+  HOST static auto exclusiveSum(CUDAVectorView<uint32_t> values,
+                                CUDAVectorView<uint8_t> scratch) -> size_t {
+    size_t bytes = scratch.size;
+    const auto status = cub::DeviceScan::ExclusiveSum(
+        scratch.data, bytes, values.data, values.data, values.size);
+    if (status != cudaSuccess) {
+      throw std::runtime_error(std::string("cub::DeviceScan::ExclusiveSum: ") +
+                               cudaGetErrorString(status));
+    }
+    return bytes;
+  }
+
+  /// @brief Query CUB scratch sizes for sort, reduce, and output packing.
   /// @tparam Worldview Non-owning driver / workspace view.
   /// @param view World view used to size CUB queries.
   /// @param numNodes Number of error nodes.
-  /// @param sortBytes Out: bytes required by radix sort.
-  /// @param reduceBytes Out: bytes required by reduce-by-key.
-  /// @return `max(sortBytes, reduceBytes)`.
+  /// @return Maximum scratch size in bytes.
   template <typename Worldview>
-  HOST static auto getScratchpadSize(Worldview view,
-                                     uint32_t numNodes,
-                                     size_t &sortBytes,
-                                     size_t &reduceBytes) -> uint32_t {
-    CUDAVectorView<uint8_t> nullview{};
+  HOST static auto getScratchpadSize(Worldview view, uint32_t numNodes)
+      -> uint32_t {
+    // A null scratchpad makes CUB report sizes without launching kernels.
+    view.scratchpad = {};
+    const size_t sortBytes = sortErrorClasses(view, numNodes);
+    const size_t reduceBytes = reduceErrorClasses(view, numNodes);
 
-    sort(view.error.hashes.a,
-         view.error.hashes.b,
-         view.error.indices.a,
-         view.error.indices.b,
-         numNodes,
-         nullview,
-         sortBytes);
+    size_t scanBytes = 0;
+    if (numNodes >= minPackedClasses) {
+      // Each packed row needs an offset, plus one for the total.
+      // UINT32_MAX rows fall back to dense output.
+      const uint32_t maxOffsets = std::min(numNodes, UINT32_MAX - 1) + 1;
+      scanBytes = exclusiveSum({maxOffsets, nullptr}, {});
+    }
 
-    reduce(view.error.hashes.a,
-           view.error.hashes.b,
-           view.error.indices.a,
-           view.error.indices.b,
-           view.error.probabilities.b,
-           view.error.probabilities.a,
-           view.error.numClasses,
-           CUDAErrorClassReducer{},
-           numNodes,
-           nullview,
-           reduceBytes);
-
-    const size_t bytes = std::max(sortBytes, reduceBytes);
+    const size_t bytes = std::max({sortBytes, reduceBytes, scanBytes});
     if (bytes > UINT32_MAX) {
       throw std::overflow_error(
           "CUB scratchpad exceeds the 32-bit size limit.");
@@ -488,17 +497,16 @@ struct CUDACompute {
   /// @tparam Worldview Non-owning driver / workspace view.
   /// @param view World view containing hashes, indices, and scratchpad.
   /// @param numNodes Number of error nodes.
-  /// @param sortBytes CUB temporary storage size in bytes.
+  /// @return Temporary storage size reported by CUB, in bytes.
   template <typename Worldview>
-  HOST static void
-  sortErrorClasses(Worldview &view, uint32_t numNodes, size_t sortBytes) {
-    sort(view.error.hashes.a,
-         view.error.hashes.b,
-         view.error.indices.a,
-         view.error.indices.b,
-         numNodes,
-         view.scratchpad,
-         sortBytes);
+  HOST static auto sortErrorClasses(Worldview &view, uint32_t numNodes)
+      -> size_t {
+    return sort(view.error.hashes.a,
+                view.error.hashes.b,
+                view.error.indices.a,
+                view.error.indices.b,
+                numNodes,
+                view.scratchpad);
   }
 
   /// @brief Gather error probabilities into sort order.
@@ -518,21 +526,20 @@ struct CUDACompute {
   /// @tparam Worldview Non-owning driver / workspace view.
   /// @param view World view containing hashes, indices, and probabilities.
   /// @param numNodes Number of error nodes.
-  /// @param reduceBytes CUB temporary storage size in bytes.
+  /// @return Temporary storage size reported by CUB, in bytes.
   template <typename Worldview>
-  HOST static void
-  reduceErrorClasses(Worldview view, uint32_t numNodes, size_t reduceBytes) {
-    reduce(view.error.hashes.a,
-           view.error.hashes.b,
-           view.error.indices.a,
-           view.error.indices.b,
-           view.error.probabilities.b,
-           view.error.probabilities.a,
-           view.error.numClasses,
-           CUDAErrorClassReducer{},
-           numNodes,
-           view.scratchpad,
-           reduceBytes);
+  HOST static auto reduceErrorClasses(Worldview view, uint32_t numNodes)
+      -> size_t {
+    return reduce(view.error.hashes.a,
+                  view.error.hashes.b,
+                  view.error.indices.a,
+                  view.error.indices.b,
+                  view.error.probabilities.b,
+                  view.error.probabilities.a,
+                  view.error.numClasses,
+                  CUDAErrorClassReducer{},
+                  numNodes,
+                  view.scratchpad);
   }
 
   /// @brief Gather reduced error classes into contiguous output rows.
@@ -549,6 +556,48 @@ struct CUDACompute {
            view.error.indices.b,
            numClasses,
            maxClassSize);
+  }
+
+  /// @brief Pack and download the targets of a large reduced hypergraph.
+  /// @return False if the caller should gather fixed-width rows instead.
+  template <typename Worldview, typename Storage, typename TransferStorage>
+  HOST static auto
+  tryGatherPackedErrorClasses(Worldview view,
+                              PackedClassWorkspace<Storage> &device,
+                              PackedClassWorkspace<TransferStorage> &host,
+                              uint32_t numDetectors) -> bool {
+    const auto rows = view.error.indices.b;
+    const auto classes = view.error.classes.a;
+    if (rows.size < minPackedClasses || rows.size == UINT32_MAX) {
+      return false;
+    }
+
+    // One extra count makes the last exclusive sum the total target count.
+    const uint32_t offsetCount = rows.size + 1;
+    device.offsets.resizeForOverwrite(offsetCount);
+    host.offsets.resizeForOverwrite(offsetCount);
+    monolithicTraversal(
+        offsetCount,
+        CUDAClassTargetCounter{classes, rows, device.offsets.getView()});
+
+    exclusiveSum(device.offsets.getView(), view.scratchpad);
+    device.offsets.copyTo(host.offsets);
+
+    // The total cannot exceed the 32-bit size of the source matrix.
+    const uint32_t numTargets = host.offsets[rows.size];
+    device.targets.resizeForOverwrite(numTargets);
+    host.targets.resizeForOverwrite(numTargets);
+    if (numTargets != 0) {
+      monolithicTraversal(
+          rows.size,
+          CUDAClassTargetPacker{classes,
+                                rows,
+                                device.offsets.getView(),
+                                device.targets.getView(),
+                                DemTargetEncoder{numDetectors}});
+      device.targets.copyTo(host.targets);
+    }
+    return true;
   }
 };
 

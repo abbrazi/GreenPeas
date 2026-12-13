@@ -4,19 +4,16 @@
 /// Project headers
 #include "GreenPeas/Common.hpp"
 #include "GreenPeas/Policies/Compute/HostHandlers.hpp"
+#include "GreenPeas/QEC/ErrorAnalysis/Workspace.hpp"
 
 namespace gp {
 
 struct HostCompute {
   template <typename Worldview>
-  HOST static auto getScratchpadSize(Worldview view,
-                                     uint32_t numNodes,
-                                     size_t &sortBytes,
-                                     size_t &reduceBytes) -> uint32_t {
+  HOST static auto getScratchpadSize(Worldview view, uint32_t numNodes)
+      -> uint32_t {
     (void)view;
     (void)numNodes;
-    sortBytes = 0;
-    reduceBytes = 0;
     return 0;
   }
 
@@ -49,11 +46,9 @@ struct HostCompute {
   }
 
   template <typename Worldview>
-  HOST static void
-  sortErrorClasses(Worldview &view, uint32_t numNodes, size_t sortBytes) {
+  HOST static void sortErrorClasses(Worldview &view, uint32_t numNodes) {
     (void)view;
     (void)numNodes;
-    (void)sortBytes;
   }
 
   template <typename Worldview>
@@ -64,11 +59,9 @@ struct HostCompute {
   }
 
   template <typename Worldview>
-  HOST static void
-  reduceErrorClasses(Worldview view, uint32_t numNodes, size_t reduceBytes) {
+  HOST static void reduceErrorClasses(Worldview view, uint32_t numNodes) {
     (void)view;
     (void)numNodes;
-    (void)reduceBytes;
   }
 
   template <typename Worldview>
@@ -78,6 +71,16 @@ struct HostCompute {
     (void)view;
     (void)numClasses;
     (void)maxClassSize;
+  }
+
+  /// @brief The host policy uses fixed-width rows.
+  template <typename Worldview, typename Storage, typename TransferStorage>
+  HOST static auto
+  tryGatherPackedErrorClasses(Worldview,
+                              PackedClassWorkspace<Storage> &,
+                              PackedClassWorkspace<TransferStorage> &,
+                              uint32_t) -> bool {
+    return false;
   }
 };
 
