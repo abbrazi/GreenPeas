@@ -2,6 +2,8 @@
 #define GREENPEAS_QEC_ERRORANALYSIS_DRIVER_HPP
 
 /// Standard headers
+#include <stdexcept>
+#include <string>
 #include <utility>
 
 /// Project headers
@@ -72,8 +74,9 @@ struct Driver {
               this->circuit.parameters.numMeasurements,
               this->circuit.parameters.numWordsPerNode()),
         error(this->circuit.parameters.numNodes()),
-        model(this->circuit.parameters.numNodes()),
-        scratchpad(getScratchpadSize()) {}
+        model(this->circuit.parameters.numNodes()), scratchpad(0) {
+    scratchpad = Scratchpad<Storage>(getScratchpadSize());
+  }
 
   /// @brief Get a non-owning view of this driver's buffers.
   /// @return DriverView sharing this driver's storage.
@@ -87,6 +90,10 @@ struct Driver {
   /// @brief Query and cache CUB scratch sizes; return max bytes needed.
   /// @return `max(sortBytes, reduceBytes)`.
   HOST auto getScratchpadSize() -> uint32_t {
+    if (error.hashes.a.size == 0) {
+      return 0;
+    }
+
     auto view = getView();
 
     return Compute::getScratchpadSize(
@@ -124,18 +131,30 @@ struct Driver {
 
     Compute::scatterInitialSensitivities(world, nMeasurements, nWordsPerNode);
     Compute::genSensitivities(world, nLayers, nNodesPerLayer, nWordsPerNode);
-    Compute::genErrorClasses(world, nNodes, nWordsPerNode);
+    Compute::template genErrorClasses<W>(world, nNodes, nWordsPerNode);
     Compute::sortErrorClasses(world, nNodes, sortBytes);
     Compute::permuteErrorProbabilities(world, nNodes);
     Compute::reduceErrorClasses(world, nNodes, reduceBytes);
 
-    error.numErrorClasses.copyTo(model.numClasses);
+    ErrorClassSummary summary;
+    error.summary.copyTo(summary);
+    if (summary.overflow) {
+      throw std::overflow_error("Error class exceeds " + std::to_string(W) +
+                                " targets.");
+    }
+    model.numClasses = summary.numClasses;
 
     Compute::gatherFinalErrorClasses(world, model.numClasses, W);
   }
 
   /// @brief Compile `circuit` into the reduced detector-error hypergraph.
   HOST void compile() {
+    if (circuit.parameters.numMeasurements == 0 ||
+        circuit.parameters.numWordsPerNode() == 0) {
+      model.numClasses = 0;
+      return;
+    }
+
     // 0. Reset persistent state
     reset();
 

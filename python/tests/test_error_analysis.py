@@ -53,7 +53,32 @@ def test_driver_reuse(level: CorrelationLevel) -> None:
     reference_path = DATA / "dems" / f"surface3_{level.name}.dem"
 
     driver = get_driver(d5_circuit, correlation_level=level)
+    original = driver.compile_detector_error_model()
     actual = driver.compile_detector_error_model(d3_circuit)
+    assert driver.compile_detector_error_model() == actual
+    assert driver.compile_detector_error_model(d5_circuit) == original
 
     expected = stim.DetectorErrorModel.from_file(str(reference_path))
     assert actual == expected
+
+
+def test_class_width_limit_and_reuse() -> None:
+    circuit = stim.Circuit("M(0.125) 0") + 32 * stim.Circuit("DETECTOR rec[-1]")
+    too_wide = circuit + stim.Circuit("DETECTOR rec[-1]")
+    driver = get_driver(too_wide)
+    with pytest.raises(OverflowError, match="32 targets"):
+        driver.compile_detector_error_model()
+
+    actual = driver.compile_detector_error_model(circuit)
+    assert sorted(actual, key=str) == sorted(circuit.detector_error_model(), key=str)
+
+
+@pytest.mark.parametrize("empty", ["", "M 0", "R 0\nDETECTOR"])
+def test_empty_export_on_reuse(empty: str) -> None:
+    circuit = stim.Circuit("M(0.125) 0\nDETECTOR rec[-1]")
+    driver = get_driver(circuit)
+    assert driver.compile_detector_error_model() == circuit.detector_error_model()
+    empty_circuit = stim.Circuit(empty)
+    empty_result = driver.compile_detector_error_model(empty_circuit)
+    assert empty_result == stim.DetectorErrorModel()
+    assert driver.compile_detector_error_model(circuit) == circuit.detector_error_model()

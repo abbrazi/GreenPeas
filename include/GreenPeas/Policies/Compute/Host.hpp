@@ -40,7 +40,7 @@ struct HostCompute {
     (void)numWordsPerNode;
   }
 
-  template <typename Worldview>
+  template <size_t W = 32, typename Worldview>
   HOST static void
   genErrorClasses(Worldview view, uint32_t numNodes, uint32_t numWordsPerNode) {
     (void)view;

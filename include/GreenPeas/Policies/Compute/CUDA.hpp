@@ -3,10 +3,13 @@
 
 /// Standard headers
 #include <algorithm>
+#include <stdexcept>
+#include <string>
 
 /// CUDA headers
 #include <cooperative_groups.h>
 #include <cub/cub.cuh>
+#include <cuda_runtime_api.h>
 #include <thrust/iterator/zip_iterator.h>
 #include <thrust/tuple.h>
 
@@ -159,7 +162,17 @@ struct CUDACompute {
                                           Handler handle) {
     dim3 blockSize(32, 8);
     int numSMs = 0;
-    cudaDeviceGetAttribute(&numSMs, cudaDevAttrMultiProcessorCount, 0);
+    int device = 0;
+    if (const auto status = cudaGetDevice(&device); status != cudaSuccess) {
+      throw std::runtime_error(std::string("cudaGetDevice: ") +
+                               cudaGetErrorString(status));
+    }
+    if (const auto status = cudaDeviceGetAttribute(
+            &numSMs, cudaDevAttrMultiProcessorCount, device);
+        status != cudaSuccess) {
+      throw std::runtime_error(std::string("cudaDeviceGetAttribute: ") +
+                               cudaGetErrorString(status));
+    }
     dim3 gridSize(static_cast<unsigned>(numSMs * 2));
 
     // Pack kernel arguments
@@ -170,10 +183,15 @@ struct CUDACompute {
                           (void *)&handle};
 
     // Launch the kernel with cooperative groups for synchronization
-    cudaLaunchCooperativeKernel((void *)backwardsLayerTraversalKernel<Handler>,
-                                gridSize,
-                                blockSize,
-                                kernelArgs);
+    const auto status = cudaLaunchCooperativeKernel(
+        (void *)backwardsLayerTraversalKernel<Handler>,
+        gridSize,
+        blockSize,
+        kernelArgs);
+    if (status != cudaSuccess) {
+      throw std::runtime_error(std::string("backwardsLayerTraversalKernel: ") +
+                               cudaGetErrorString(status));
+    }
   }
 
   /// @brief Launch one-thread-per-node traversal.
@@ -182,10 +200,17 @@ struct CUDACompute {
   /// @param handle Per-node functor.
   template <typename Handler>
   HOST static void monolithicTraversal(uint32_t numNodes, Handler handle) {
-    int threadsPerBlock = 256;
-    int blocks = (numNodes + threadsPerBlock - 1) / threadsPerBlock;
+    if (numNodes == 0) {
+      return;
+    }
+    constexpr uint32_t threadsPerBlock = 256;
+    const uint32_t blocks = 1 + (numNodes - 1) / threadsPerBlock;
 
     monolithicTraversalKernel<<<blocks, threadsPerBlock>>>(numNodes, handle);
+    if (const auto status = cudaGetLastError(); status != cudaSuccess) {
+      throw std::runtime_error(std::string("monolithicTraversalKernel: ") +
+                               cudaGetErrorString(status));
+    }
   }
 
   /// @brief Scatter matrix rows according to @p newRows.
@@ -206,6 +231,10 @@ struct CUDACompute {
                   (numCols + blockSize.y - 1) / blockSize.y);
 
     scatterKernel<<<gridSize, blockSize>>>(from, to, newRows, numRows, numCols);
+    if (const auto status = cudaGetLastError(); status != cudaSuccess) {
+      throw std::runtime_error(std::string("scatterKernel: ") +
+                               cudaGetErrorString(status));
+    }
   }
 
   /// @brief Gather matrix rows according to @p oldRows.
@@ -226,6 +255,10 @@ struct CUDACompute {
                   (numCols + blockSize.y - 1) / blockSize.y);
 
     gatherKernel<<<gridSize, blockSize>>>(from, to, oldRows, numRows, numCols);
+    if (const auto status = cudaGetLastError(); status != cudaSuccess) {
+      throw std::runtime_error(std::string("gatherKernel: ") +
+                               cudaGetErrorString(status));
+    }
   }
 
   /// @brief Scatter vector elements according to @p newIndices.
@@ -243,6 +276,10 @@ struct CUDACompute {
     int blocks = (size + threadsPerBlock - 1) / threadsPerBlock;
 
     scatterKernel<<<blocks, threadsPerBlock>>>(from, to, newIndices, size);
+    if (const auto status = cudaGetLastError(); status != cudaSuccess) {
+      throw std::runtime_error(std::string("scatterKernel: ") +
+                               cudaGetErrorString(status));
+    }
   }
 
   /// @brief Gather vector elements according to @p oldIndices.
@@ -260,6 +297,10 @@ struct CUDACompute {
     int blocks = (size + threadsPerBlock - 1) / threadsPerBlock;
 
     gatherKernel<<<blocks, threadsPerBlock>>>(from, to, oldIndices, size);
+    if (const auto status = cudaGetLastError(); status != cudaSuccess) {
+      throw std::runtime_error(std::string("gatherKernel: ") +
+                               cudaGetErrorString(status));
+    }
   }
 
   /// @brief Key-value radix sort via CUB double buffers (result in buffer A).
@@ -284,8 +325,13 @@ struct CUDACompute {
     cub::DoubleBuffer<KeyT> keys(keysA.data, keysB.data);
     cub::DoubleBuffer<ValT> vals(valsA.data, valsB.data);
 
-    // Perform the radix sort
-    cub::DeviceRadixSort::SortPairs(scratch.data, bytes, keys, vals, numItems);
+    const auto status = cub::DeviceRadixSort::SortPairs(
+        scratch.data, bytes, keys, vals, numItems);
+    if (status != cudaSuccess) {
+      throw std::runtime_error(
+          std::string("cub::DeviceRadixSort::SortPairs: ") +
+          cudaGetErrorString(status));
+    }
 
     // Sync keys, result in buffer A
     keysA.data = keys.Current();
@@ -330,16 +376,19 @@ struct CUDACompute {
     auto zipo =
         thrust::make_zip_iterator(thrust::make_tuple(valsB.data, extsB.data));
 
-    // Perform the reduction
-    cub::DeviceReduce::ReduceByKey(scratch.data,
-                                   bytes,
-                                   keysA.data,
-                                   keysB.data,
-                                   zipi,
-                                   zipo,
-                                   numRuns.data,
-                                   handle,
-                                   numItems);
+    const auto status = cub::DeviceReduce::ReduceByKey(scratch.data,
+                                                       bytes,
+                                                       keysA.data,
+                                                       keysB.data,
+                                                       zipi,
+                                                       zipo,
+                                                       numRuns.data,
+                                                       handle,
+                                                       numItems);
+    if (status != cudaSuccess) {
+      throw std::runtime_error(std::string("cub::DeviceReduce::ReduceByKey: ") +
+                               cudaGetErrorString(status));
+    }
   }
 
   /// @brief Query CUB scratch sizes for sort and reduce; return max bytes.
@@ -376,7 +425,12 @@ struct CUDACompute {
            nullview,
            reduceBytes);
 
-    return static_cast<uint32_t>(std::max(sortBytes, reduceBytes));
+    const size_t bytes = std::max(sortBytes, reduceBytes);
+    if (bytes > UINT32_MAX) {
+      throw std::overflow_error(
+          "CUB scratchpad exceeds the 32-bit size limit.");
+    }
+    return static_cast<uint32_t>(bytes);
   }
 
   /// @brief Scatter compressed sensitivity map into the dense matrix.
@@ -418,15 +472,16 @@ struct CUDACompute {
   /// @param view World view containing sensitivities and error workspace.
   /// @param numNodes Number of error nodes.
   /// @param numWordsPerNode Number of 64-bit sensitivity words per node.
-  template <typename Worldview>
+  template <size_t W = 32, typename Worldview>
   HOST static void
   genErrorClasses(Worldview view, uint32_t numNodes, uint32_t numWordsPerNode) {
     monolithicTraversal(numNodes,
-                        CUDAErrorClassGenerator<>(view.sense.matrix,
-                                                  view.error.classes.a,
-                                                  view.error.hashes.a,
-                                                  view.error.indices.a,
-                                                  numWordsPerNode));
+                        CUDAErrorClassGenerator<W>(view.sense.matrix,
+                                                   view.error.classes.a,
+                                                   view.error.hashes.a,
+                                                   view.error.indices.a,
+                                                   numWordsPerNode,
+                                                   view.error.overflow));
   }
 
   /// @brief Sort error classes by hash.

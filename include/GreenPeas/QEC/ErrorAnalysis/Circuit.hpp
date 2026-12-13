@@ -1,6 +1,9 @@
 #ifndef GREENPEAS_QEC_ERRORANALYSIS_CIRCUIT_HPP
 #define GREENPEAS_QEC_ERRORANALYSIS_CIRCUIT_HPP
 
+/// Standard headers
+#include <stdexcept>
+
 /// Project headers
 #include "GreenPeas/Common.hpp"
 #include "GreenPeas/Core/Matrix.hpp"
@@ -14,6 +17,37 @@
 #include "stim.h"
 
 namespace gp {
+
+/// @brief Check that circuit counts and derived indices fit in 32 bits.
+template <CorrelationLevel Level>
+HOST void validateCircuitSize(const stim::CircuitStats &stats) {
+  // The final layer follows the last tick.
+  if (stats.num_ticks >= UINT32_MAX) {
+    throw std::overflow_error("Layer count exceeds 32 bits.");
+  }
+  if (stats.num_measurements > UINT32_MAX) {
+    throw std::overflow_error("Measurement count exceeds 32 bits.");
+  }
+
+  // Detectors and observables share one index space.
+  if (stats.num_detectors > UINT32_MAX) {
+    throw std::overflow_error("Detector count exceeds 32 bits.");
+  }
+  if (stats.num_observables > UINT32_MAX) {
+    throw std::overflow_error("Observable count exceeds 32 bits.");
+  }
+  if (stats.num_detectors + stats.num_observables > UINT32_MAX) {
+    throw std::overflow_error(
+        "Combined detector and observable count exceeds 32 bits.");
+  }
+
+  const uint64_t numLayers = stats.num_ticks + 1;
+  const uint64_t nodesPerLayer =
+      uint64_t{stats.num_qubits} * Mixer<Level>::numNodesPerQubit;
+  if (nodesPerLayer > UINT32_MAX / numLayers) {
+    throw std::overflow_error("Error node count exceeds 32 bits.");
+  }
+}
 
 /// @brief Parameters of a syndrome measurement (SM) circuit.
 /// @tparam Level Correlation level.
@@ -67,15 +101,12 @@ struct CircuitParameters {
   /// @return Circuit parameters derived from `stats`.
   HOST static auto fromStimCircuitStats(const stim::CircuitStats &stats)
       -> CircuitParameters {
-    CircuitParameters parameters;
-
-    parameters.numQubits = stats.num_qubits;
-    parameters.numLayers = stats.num_ticks + 1;
-    parameters.numMeasurements = stats.num_measurements;
-    parameters.numDetectors = stats.num_detectors;
-    parameters.numObservables = stats.num_observables;
-
-    return parameters;
+    validateCircuitSize<Level>(stats);
+    return {stats.num_qubits,
+            static_cast<uint32_t>(stats.num_ticks + 1),
+            static_cast<uint32_t>(stats.num_measurements),
+            static_cast<uint32_t>(stats.num_detectors),
+            static_cast<uint32_t>(stats.num_observables)};
   }
 };
 
@@ -285,25 +316,31 @@ struct Circuit {
     }
   }
 
-  /// @brief Apply a Stim DETECTOR instruction.
-  /// @param op Stim DETECTOR instruction.
-  HOST auto applyDetector(const stim::CircuitInstruction &op) {
-    const uint32_t col = counters.detector / 64;
-    const uint32_t bit = counters.detector % 64;
-
-    counters.detector++;
-
+  /// @brief XOR measurement records into a detector or observable parity.
+  HOST void applyParity(const stim::CircuitInstruction &op, uint32_t index) {
+    const uint32_t col = index / 64;
+    const uint64_t mask = uint64_t{1} << (index % 64);
     for (const auto &target : op.targets) {
-      const uint32_t row = target.rec_offset() + (int32_t)counters.measurement;
-
-      sensitivityMap.vals(row, col) |= 1ULL << bit;
+      if (!target.is_measurement_record_target()) {
+        throw std::invalid_argument("Expected a measurement record target.");
+      }
+      const uint32_t lookback = -target.rec_offset();
+      if (lookback == 0 || lookback > counters.measurement) {
+        throw std::invalid_argument("Measurement record out of range.");
+      }
+      sensitivityMap.vals(counters.measurement - lookback, col) ^= mask;
     }
   }
 
-  /// @brief Apply a Stim OBSERVABLE_INCLUDE instruction.
-  /// @param op Stim OBSERVABLE_INCLUDE instruction.
+  /// @brief Detectors are numbered by their order of appearance.
+  HOST void applyDetector(const stim::CircuitInstruction &op) {
+    applyParity(op, counters.detector++);
+  }
+
+  /// @brief An observable can be declared before detectors or in several parts.
   HOST void applyObservableInclude(const stim::CircuitInstruction &op) {
-    applyDetector(op);
+    const auto id = static_cast<uint32_t>(op.args[0]);
+    applyParity(op, parameters.numDetectors + id);
   }
 
   /// @brief Apply a Stim TICK instruction.
@@ -320,11 +357,11 @@ struct Circuit {
 
   /// @brief Apply a Stim M instruction.
   /// @param op Stim M instruction.
-  HOST auto applyM(const stim::CircuitInstruction &op) {
-    applyToEach(
-        op.targets, op.args[0], [this](uint32_t qubit, double probability) {
-          this->applyM(qubit, probability);
-        });
+  HOST void applyM(const stim::CircuitInstruction &op) {
+    const double p = op.args.empty() ? 0 : op.args[0];
+    applyToEach(op.targets, p, [this](uint32_t qubit, double probability) {
+      this->applyM(qubit, probability);
+    });
   }
 
   /// @brief Apply a Z-basis reset on qubit @p q.

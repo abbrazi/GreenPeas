@@ -80,6 +80,9 @@ struct CUDAErrorClassGenerator {
   /// @brief Number of 64-bit sensitivity words per node.
   uint32_t numWordsPerNode;
 
+  /// @brief Shared flag set when any error class exceeds `W` targets.
+  CUDAScalarView<uint32_t> overflow;
+
   /// @brief Extract set-bit indices of @p node's sensitivities, padded to `W`.
   /// @param node Node whose sensitivity bits are packed.
   /// @return Packed class indices; unused slots are `UINT32_MAX`.
@@ -91,7 +94,11 @@ struct CUDAErrorClassGenerator {
     for (uint32_t word = 0; word < numWordsPerNode; ++word) {
       uint64_t value = __ldg(&sensitivities(node, word));
 
-      while (value != 0 && i < W) {
+      while (value != 0) {
+        if (i == W) {
+          atomicExch(overflow.data, 1U);
+          return cls;
+        }
         uint32_t bit = __ffsll(value) - 1;
         cls[i++] = word * 64 + bit;
         value &= (value - 1);

@@ -74,6 +74,12 @@ struct SensitivityWorkspace {
   }
 };
 
+/// @brief Return the class count and width check in one device transfer.
+struct ErrorClassSummary {
+  uint32_t numClasses;
+  uint32_t overflow;
+};
+
 /// @brief Non-owning view of error-class hashing and reduction buffers.
 /// @tparam Layout Layout policy for class matrices.
 template <typename Layout>
@@ -92,6 +98,9 @@ struct ErrorWorkspaceView {
 
   /// @brief Number of unique error classes after reduction.
   ScalarView<uint32_t> numClasses;
+
+  /// @brief Set when any sensitivity has more than W targets.
+  ScalarView<uint32_t> overflow;
 };
 
 /// @brief Owning error-class hashing and reduction buffers.
@@ -100,6 +109,8 @@ struct ErrorWorkspaceView {
 /// @tparam W Maximum packed class width.
 template <typename Storage, typename Layout, size_t W = 32>
 struct ErrorWorkspace {
+  static_assert(W > 0 && W <= UINT32_MAX);
+
   /// @brief Double-buffered per-node class hashes.
   DoubleBuffer<Vector<uint32_t, uint64_t, Storage>> hashes;
 
@@ -112,8 +123,8 @@ struct ErrorWorkspace {
   /// @brief Double-buffered per-node / per-class probabilities.
   DoubleBuffer<Vector<uint32_t, double, Storage>> probabilities;
 
-  /// @brief Number of unique error classes after reduction.
-  Scalar<uint32_t, Storage> numErrorClasses;
+  /// @brief Class count and overflow flag produced by the compute pipeline.
+  Scalar<ErrorClassSummary, Storage> summary;
 
   /// @brief Construct buffers sized for @p numNodes error nodes.
   /// @param numNodes Number of error nodes.
@@ -136,7 +147,7 @@ struct ErrorWorkspace {
     indices.clear();
     classes.clear();
     probabilities.clear();
-    numErrorClasses.clear();
+    summary.clear();
   }
 
   /// @brief Get a non-owning view of this workspace.
@@ -146,7 +157,8 @@ struct ErrorWorkspace {
             indices.getView(),
             classes.getView(),
             probabilities.getView(),
-            numErrorClasses.getView()};
+            {&summary.data->numClasses},
+            {&summary.data->overflow}};
   }
 };
 
