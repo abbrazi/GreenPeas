@@ -4,6 +4,7 @@
 /// Standard headers
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 /// Project headers
@@ -31,7 +32,7 @@ struct DriverView {
 };
 
 /// @brief Error-analysis driver that compiles a Stim circuit to a DEM.
-/// @tparam Storage Storage policy for device/host buffers.
+/// @tparam Storage Compute storage and associated host transfer policy.
 /// @tparam Compute Compute policy (e.g. `CUDACompute`, `HostCompute`).
 /// @tparam Layout Layout policy.
 /// @tparam Level Correlation level.
@@ -42,8 +43,11 @@ template <typename Storage,
           CorrelationLevel Level,
           size_t W = 32>
 struct Driver {
+  using TransferStorage = typename Storage::TransferStorage;
+  using ParsedCircuit = Circuit<Layout, Level, TransferStorage>;
+
   /// @brief Parsed syndrome-measurement circuit.
-  Circuit<Layout, Level> circuit;
+  ParsedCircuit circuit;
 
   /// @brief Working copy of the STEPG adjacency.
   Graph<Storage> graph;
@@ -55,7 +59,7 @@ struct Driver {
   ErrorWorkspace<Storage, Layout, W> error;
 
   /// @brief Host-side reduced detector-error hypergraph.
-  HypergraphWorkspace<Layout, W> model;
+  HypergraphWorkspace<Layout, W, TransferStorage> model;
 
   /// @brief CUB temporary storage size for radix sort.
   size_t sortBytes{};
@@ -68,7 +72,7 @@ struct Driver {
 
   /// @brief Construct a driver around an existing SM circuit.
   /// @param circuit Parsed syndrome-measurement circuit (moved).
-  HOST explicit Driver(Circuit<Layout, Level> circuit)
+  HOST explicit Driver(ParsedCircuit circuit)
       : circuit(std::move(circuit)), graph(this->circuit.parameters.numNodes()),
         sense(this->circuit.parameters.numNodes(),
               this->circuit.parameters.numMeasurements,
@@ -76,6 +80,17 @@ struct Driver {
         error(this->circuit.parameters.numNodes()),
         model(this->circuit.parameters.numNodes()), scratchpad(0) {
     scratchpad = Scratchpad<Storage>(getScratchpadSize());
+  }
+
+  /// @brief Copy a parsed circuit into the driver's host transfer storage.
+  template <typename OtherStorage>
+  requires(!std::is_same_v<OtherStorage, TransferStorage>) HOST
+      explicit Driver(const Circuit<Layout, Level, OtherStorage> &source)
+      : Driver(ParsedCircuit(source.parameters)) {
+    circuit.stepg.graph.copyFrom(source.stepg.graph);
+    circuit.stepg.probs.copyFrom(source.stepg.probs);
+    circuit.sensitivityMap.copyFrom(source.sensitivityMap);
+    circuit.counters = source.counters;
   }
 
   /// @brief Get a non-owning view of this driver's buffers.
@@ -233,7 +248,7 @@ struct Driver {
   /// @param stimCircuit Input Stim circuit.
   /// @return Driver owning the parsed SM circuit and workspaces.
   HOST static auto fromStimCircuit(const stim::Circuit &stimCircuit) -> Driver {
-    return Driver(Circuit<Layout, Level>::fromStimCircuit(stimCircuit));
+    return Driver(ParsedCircuit::fromStimCircuit(stimCircuit));
   }
 };
 

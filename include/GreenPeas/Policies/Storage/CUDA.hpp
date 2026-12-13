@@ -12,12 +12,14 @@
 
 /// Project headers
 #include "GreenPeas/Common.hpp"
-#include "GreenPeas/Policies/Storage/Host.hpp"
+#include "GreenPeas/Policies/Storage/PinnedHost.hpp"
 
 namespace gp {
 
 /// @brief Device (GPU) heap storage.
 struct CUDAStorage {
+  using TransferStorage = PinnedHostStorage;
+
   /// @brief Allocate an array of `size` elements in device memory.
   /// @tparam T Element type.
   /// @param size Number of elements.
@@ -48,13 +50,13 @@ struct CUDAStorage {
 
   /// @brief Copy `size` elements from `src` to `dst` (device or host).
   /// @tparam T Element type.
-  /// @tparam DestinationStorage Must be `CUDAStorage` or `HostStorage`.
+  /// @tparam DestinationStorage CUDA or host storage policy.
   /// @param dst Destination buffer.
   /// @param src Source buffer.
   /// @param size Number of `T` elements to copy.
   template <typename T, typename DestinationStorage>
   requires std::is_same_v<DestinationStorage, CUDAStorage> ||
-      std::is_same_v<DestinationStorage, HostStorage>
+      std::is_base_of_v<HostStorage, DestinationStorage>
           HOST static void
           copyTo(T *dst, const T *src, size_t size, DestinationStorage) {
     constexpr auto kind = std::is_same_v<DestinationStorage, CUDAStorage>
@@ -72,13 +74,13 @@ struct CUDAStorage {
 
   /// @brief Copy `size` elements from `src` (device or host) to `dst`.
   /// @tparam T Element type.
-  /// @tparam SourceStorage Must be `CUDAStorage` or `HostStorage`.
+  /// @tparam SourceStorage CUDA or host storage policy.
   /// @param dst Destination buffer.
   /// @param src Source buffer.
   /// @param size Number of `T` elements to copy.
   template <typename T, typename SourceStorage>
   requires std::is_same_v<SourceStorage, CUDAStorage> ||
-      std::is_same_v<SourceStorage, HostStorage>
+      std::is_base_of_v<HostStorage, SourceStorage>
           HOST static void
           copyFrom(T *dst, const T *src, size_t size, SourceStorage) {
     constexpr auto kind = std::is_same_v<SourceStorage, CUDAStorage>

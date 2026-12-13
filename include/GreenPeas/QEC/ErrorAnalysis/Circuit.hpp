@@ -225,16 +225,21 @@ struct CircuitCounters {
 ///
 /// @tparam Layout Layout policy for initial sensitivity matrix.
 /// @tparam Level Correlation level.
-template <typename Layout, CorrelationLevel Level>
+/// @tparam Storage Host storage for circuit inputs.
+template <typename Layout,
+          CorrelationLevel Level,
+          typename Storage = HostStorage>
 struct Circuit {
+  using ErrorMixer = Mixer<Level, Storage>;
+
   /// @brief Circuit parameters.
   CircuitParameters<Level> parameters;
 
   /// @brief Space-time error propagation graph (STEPG).
-  STEPG stepg;
+  STEPG<Storage> stepg;
 
   /// @brief Compressed sensitivity map.
-  CircuitSensitivityMap<HostStorage, Layout> sensitivityMap;
+  CircuitSensitivityMap<Storage, Layout> sensitivityMap;
 
   /// @brief Layer, measurement, and detector counters.
   CircuitCounters counters;
@@ -351,7 +356,7 @@ struct Circuit {
   /// @param q Qubit index.
   /// @param p Measurement flip probability.
   HOST void applyM(uint32_t q, double p) {
-    const uint32_t row = Mixer<Level>::applyXError(stepg, q, counters.layer, p);
+    const uint32_t row = ErrorMixer::applyXError(stepg, q, counters.layer, p);
     sensitivityMap.keys[counters.measurement++] = row;
   }
 
@@ -366,9 +371,7 @@ struct Circuit {
 
   /// @brief Apply a Z-basis reset on qubit @p q.
   /// @param q Qubit index.
-  HOST void applyR(uint32_t q) {
-    Mixer<Level>::applyR(stepg, q, counters.layer);
-  }
+  HOST void applyR(uint32_t q) { ErrorMixer::applyR(stepg, q, counters.layer); }
 
   /// @brief Apply a Stim R instruction.
   /// @param op Stim R instruction.
@@ -381,7 +384,7 @@ struct Circuit {
   /// @param c Control qubit index.
   /// @param t Target qubit index.
   HOST void applyCX(uint32_t c, uint32_t t) {
-    Mixer<Level>::applyCX(stepg, c, t, counters.layer);
+    ErrorMixer::applyCX(stepg, c, t, counters.layer);
   }
 
   /// @brief Apply a Stim CX instruction.
@@ -394,9 +397,7 @@ struct Circuit {
 
   /// @brief Apply a Hadamard gate on qubit @p q.
   /// @param q Qubit index.
-  HOST void applyH(uint32_t q) {
-    Mixer<Level>::applyH(stepg, q, counters.layer);
-  }
+  HOST void applyH(uint32_t q) { ErrorMixer::applyH(stepg, q, counters.layer); }
 
   /// @brief Apply a Stim H instruction.
   /// @param op Stim H instruction.
@@ -409,7 +410,7 @@ struct Circuit {
   /// @param q Qubit index.
   /// @param p Depolarizing probability.
   HOST void applyDepolarize1(uint32_t q, double p) {
-    Mixer<Level>::applyDepolarize1(stepg, q, counters.layer, p);
+    ErrorMixer::applyDepolarize1(stepg, q, counters.layer, p);
   }
 
   /// @brief Apply a Stim DEPOLARIZE1 instruction.
@@ -426,7 +427,7 @@ struct Circuit {
   /// @param q1 Second qubit index.
   /// @param p Depolarizing probability.
   HOST void applyDepolarize2(uint32_t q0, uint32_t q1, double p) {
-    Mixer<Level>::applyDepolarize2(stepg, q0, q1, counters.layer, p);
+    ErrorMixer::applyDepolarize2(stepg, q0, q1, counters.layer, p);
   }
 
   /// @brief Apply a Stim DEPOLARIZE2 instruction.
@@ -444,7 +445,7 @@ struct Circuit {
   /// @param q Qubit index.
   /// @param p Error probability.
   HOST void applyXError(uint32_t q, double p) {
-    Mixer<Level>::applyXError(stepg, q, counters.layer, p);
+    ErrorMixer::applyXError(stepg, q, counters.layer, p);
   }
 
   /// @brief Apply a Stim X_ERROR instruction.
@@ -500,7 +501,7 @@ struct Circuit {
 
   /// @brief Initialise the STEPG with default X/Z flows between layers.
   HOST void initialise() {
-    Mixer<Level>::initialise(stepg, parameters.numQubits, parameters.numLayers);
+    ErrorMixer::initialise(stepg, parameters.numQubits, parameters.numLayers);
   }
 
   /// @brief Parse a Stim circuit into the circuit's existing buffers.
@@ -509,6 +510,11 @@ struct Circuit {
     fitto(CircuitParameters<Level>::fromStimCircuitStats(
         circuit.compute_stats()));
     reset();
+    applyOperations(circuit);
+  }
+
+  /// @brief Populate a freshly constructed or reset circuit.
+  HOST void applyOperations(const stim::Circuit &circuit) {
     initialise();
     circuit.for_each_operation(
         [&](const stim::CircuitInstruction &op) { applyOp(op); });
@@ -520,7 +526,8 @@ struct Circuit {
   HOST static auto fromStimCircuit(const stim::Circuit &circuit) -> Circuit {
     Circuit native(CircuitParameters<Level>::fromStimCircuitStats(
         circuit.compute_stats()));
-    native.parseFromStimCircuit(circuit);
+    // Fresh circuit storage already has empty flows and zero probabilities.
+    native.applyOperations(circuit);
     return native;
   }
 

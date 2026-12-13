@@ -165,13 +165,16 @@ struct ErrorWorkspace {
 /// @brief Host-side reduced detector-error hypergraph buffers.
 /// @tparam Layout Layout policy for the class matrix.
 /// @tparam W Maximum packed class width.
-template <typename Layout, size_t W = 32>
+/// @tparam TransferStorage Host storage for the transferred probabilities.
+template <typename Layout,
+          size_t W = 32,
+          typename TransferStorage = HostStorage>
 struct HypergraphWorkspace {
   /// @brief Packed detector/observable indices per error class.
   Matrix<uint32_t, uint32_t, HostStorage, Layout> classes;
 
   /// @brief Probability of each error class.
-  Vector<uint32_t, double, HostStorage> probabilities;
+  Vector<uint32_t, double, TransferStorage> probabilities;
 
   /// @brief Number of unique error classes.
   uint32_t numClasses{};
