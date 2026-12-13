@@ -1,6 +1,11 @@
 #ifndef GREENPEAS_QEC_ERRORANALYSIS_WORKSPACE_HPP
 #define GREENPEAS_QEC_ERRORANALYSIS_WORKSPACE_HPP
 
+/// Standard headers
+#include <span>
+#include <stdexcept>
+#include <string>
+
 /// Project headers
 #include "GreenPeas/Core/DoubleBuffer.hpp"
 #include "GreenPeas/Core/Matrix.hpp"
@@ -162,6 +167,18 @@ struct ErrorWorkspace {
   }
 };
 
+/// @brief Encode a detector or observable index as a Stim DEM target.
+struct DemTargetEncoder {
+  uint32_t numDetectors;
+  // Read the observable flag once per export.
+  uint64_t observableFlag = stim::DemTarget::observable_id(0).data;
+
+  HOST FORCE_INLINE auto operator()(uint32_t index) const -> stim::DemTarget {
+    return {index < numDetectors ? uint64_t{index}
+                                 : observableFlag | (index - numDetectors)};
+  }
+};
+
 /// @brief Host-side reduced detector-error hypergraph buffers.
 /// @tparam Layout Layout policy for the class matrix.
 /// @tparam W Maximum packed class width.
@@ -171,24 +188,65 @@ template <typename Layout,
           typename TransferStorage = HostStorage>
 struct HypergraphWorkspace {
   /// @brief Packed detector/observable indices per error class.
-  Matrix<uint32_t, uint32_t, HostStorage, Layout> classes;
+  Matrix<uint32_t, uint32_t, HostStorage, Layout> classes{0, W};
 
   /// @brief Probability of each error class.
-  Vector<uint32_t, double, TransferStorage> probabilities;
+  Vector<uint32_t, double, TransferStorage> probabilities{0};
 
   /// @brief Number of unique error classes.
   uint32_t numClasses{};
 
-  /// @brief Construct buffers sized for @p numNodes error nodes.
-  /// @param numNodes Number of error nodes (capacity).
-  HOST explicit HypergraphWorkspace(uint32_t numNodes)
-      : classes(numNodes, W), probabilities(numNodes) {}
+  /// @brief Size the host buffers for the reduced classes, reusing capacity.
+  HOST void reset(uint32_t count) {
+    if (count > classes.maxDimensions.numRows) {
+      classes = decltype(classes)(count, W);
+    } else {
+      classes.fitto(count, W);
+    }
+    probabilities.resizeForOverwrite(count);
+    numClasses = count;
+  }
 
-  /// @brief Fit buffers to @p numNodes error nodes.
-  /// @param numNodes New number of error nodes (capacity).
-  HOST void fitto(uint32_t numNodes) {
-    classes.fitto(numNodes, W);
-    probabilities.fitto(numNodes);
+  /// @brief Build a Stim detector error model from the compiled hypergraph.
+  /// @param numDetectors First observable index in a dense class.
+  HOST auto toDetectorErrorModel(uint32_t numDetectors) const
+      -> stim::DetectorErrorModel {
+    stim::DetectorErrorModel dem;
+    if (numClasses == 0) {
+      return dem;
+    }
+
+    // Instructions reference the DEM's own buffers after the driver is reused.
+    dem.instructions.reserve(numClasses);
+    const auto args = dem.arg_buf.take_copy(
+        std::span<const double>{probabilities.data, numClasses});
+
+    const DemTargetEncoder encode{numDetectors};
+    dem.target_buf.ensure_available(numClasses * W);
+    for (uint32_t row = 0; row < numClasses; ++row) {
+      for (uint32_t col = 0; col < W; ++col) {
+        const uint32_t d = classes(row, col);
+        if (d == UINT32_MAX) {
+          break; // remaining slots are padding
+        }
+        dem.target_buf.append_tail(encode(d));
+      }
+      const auto targets = dem.target_buf.commit_tail();
+      if (targets.empty()) {
+        continue;
+      }
+
+      // Targets are always detectors or observables. Validate the probability.
+      const double &p = args[row];
+      if (!(p >= 0 && p <= 1)) {
+        throw std::invalid_argument("Invalid error probability: " +
+                                    std::to_string(p));
+      }
+      dem.instructions.push_back(
+          {&p, targets, {}, stim::DemInstructionType::DEM_ERROR});
+    }
+
+    return dem;
   }
 };
 

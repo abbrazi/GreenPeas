@@ -115,6 +115,15 @@ struct Vector {
     size = newSize;
   }
 
+  /// @brief Reuse capacity or allocate a larger buffer without copying data.
+  HOST void resizeForOverwrite(IndexT newSize) {
+    if (newSize > maxSize) {
+      *this = Vector(newSize);
+    } else {
+      size = newSize;
+    }
+  }
+
   /// @brief Subscript access (non-const).
   /// @param index Zero-based index in `[0, size)`.
   /// @return Reference to the element at index.

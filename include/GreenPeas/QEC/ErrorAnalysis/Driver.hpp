@@ -77,9 +77,8 @@ struct Driver {
         sense(this->circuit.parameters.numNodes(),
               this->circuit.parameters.numMeasurements,
               this->circuit.parameters.numWordsPerNode()),
-        error(this->circuit.parameters.numNodes()),
-        model(this->circuit.parameters.numNodes()), scratchpad(0) {
-    scratchpad = Scratchpad<Storage>(getScratchpadSize());
+        error(this->circuit.parameters.numNodes()), scratchpad(0) {
+    scratchpad.resizeForOverwrite(getScratchpadSize());
   }
 
   /// @brief Copy a parsed circuit into the driver's host transfer storage.
@@ -121,7 +120,7 @@ struct Driver {
     error.clear();
   }
 
-  /// @brief Resize all buffers to match @p parameters.
+  /// @brief Resize compute buffers to match @p parameters.
   /// @param parameters Circuit parameters driving buffer sizes.
   HOST void fitto(CircuitParameters<Level> parameters) {
     graph.fitto(parameters.numNodes());
@@ -129,7 +128,6 @@ struct Driver {
                 parameters.numMeasurements,
                 parameters.numWordsPerNode());
     error.fitto(parameters.numNodes());
-    model.fitto(parameters.numNodes());
     scratchpad.fitto(getScratchpadSize());
   }
 
@@ -151,30 +149,52 @@ struct Driver {
     Compute::permuteErrorProbabilities(world, nNodes);
     Compute::reduceErrorClasses(world, nNodes, reduceBytes);
 
+    // Sorting can swap the index buffers. Keep the post-sort view.
+    gatherReducedClasses(world);
+  }
+
+  /// @brief Gather the reduced rows and copy only those rows to the host.
+  /// @param world Compute buffers after sorting and reduction.
+  HOST void gatherReducedClasses(DriverView<Layout> &world) {
     ErrorClassSummary summary;
     error.summary.copyTo(summary);
     if (summary.overflow) {
       throw std::overflow_error("Error class exceeds " + std::to_string(W) +
                                 " targets.");
     }
-    model.numClasses = summary.numClasses;
+    const uint32_t numClasses = summary.numClasses;
+    model.reset(numClasses);
+    if (numClasses == 0) {
+      return;
+    }
 
-    Compute::gatherFinalErrorClasses(world, model.numClasses, W);
+    // The reduced row count is also the column-major output stride.
+    world.error.classes.b.dimensions = model.classes.dimensions;
+    Compute::gatherFinalErrorClasses(world, numClasses, W);
+    Storage::copyTo(model.classes.data,
+                    world.error.classes.b.data,
+                    model.classes.dimensions.size(),
+                    HostStorage{});
+    Storage::copyTo(model.probabilities.data,
+                    world.error.probabilities.a.data,
+                    numClasses,
+                    TransferStorage{});
   }
 
   /// @brief Compile `circuit` into the reduced detector-error hypergraph.
   HOST void compile() {
     if (circuit.parameters.numMeasurements == 0 ||
         circuit.parameters.numWordsPerNode() == 0) {
-      model.numClasses = 0;
+      model.reset(0);
       return;
     }
 
-    // 0. Reset persistent state
-    reset();
-
-    // 1. Resize all buffers to match circuit parameters
+    // 0. Resize compute buffers to match circuit parameters
     fitto(circuit.parameters);
+
+    // 1. Clear only the buffers that are not fully overwritten
+    sense.matrix.clear();
+    error.summary.clear();
 
     // 2. Copy graph
     graph.copyFrom(circuit.stepg.graph);
@@ -187,44 +207,11 @@ struct Driver {
 
     // 5. Delegate core workload to `Compute`
     runComputePipeline(circuit.parameters);
-
-    // 6. Copy final error classes
-    error.classes.b.copyTo(model.classes);
-
-    // 7. Copy final error probabilities
-    error.probabilities.a.copyTo(model.probabilities);
   }
 
-  /// @brief Build a Stim detector error model from the compiled hypergraph.
-  /// @return Stim `DetectorErrorModel` with one error per reduced class.
-  HOST auto getDetectorErrorModel() -> stim::DetectorErrorModel {
-    const uint32_t numDetectors = circuit.parameters.numDetectors;
-
-    stim::DetectorErrorModel dem;
-    dem.instructions.reserve(model.numClasses);
-
-    stim::DemTarget targets[W];
-    for (uint32_t row = 0; row < model.numClasses; ++row) {
-      const double p = model.probabilities[row];
-      uint32_t nTargets = 0;
-      for (uint32_t col = 0; col < W; ++col) {
-        const uint32_t d = model.classes(row, col);
-        if (d == UINT32_MAX) {
-          break; // remaining slots are padding
-        }
-        targets[nTargets++] =
-            d >= numDetectors ? stim::DemTarget::observable_id(d - numDetectors)
-                              : stim::DemTarget::relative_detector_id(d);
-      }
-      if (nTargets != 0) {
-        dem.append_error_instruction(
-            p,
-            stim::SpanRef<const stim::DemTarget>{targets, targets + nTargets},
-            "");
-      }
-    }
-
-    return dem;
+  /// @brief Export the most recently compiled hypergraph to Stim.
+  HOST auto getDetectorErrorModel() const -> stim::DetectorErrorModel {
+    return model.toDetectorErrorModel(circuit.parameters.numDetectors);
   }
 
   /// @brief Parse @p stimCircuit, compile, and return its DEM.
