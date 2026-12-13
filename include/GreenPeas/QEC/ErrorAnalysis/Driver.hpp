@@ -14,6 +14,49 @@
 
 namespace gp {
 
+/// @brief Compile a detector error model with Stim.
+HOST inline auto compileWithStim(const stim::Circuit &stimCircuit)
+    -> stim::DetectorErrorModel {
+  return stim::ErrorAnalyzer::circuit_to_detector_error_model(
+      stimCircuit,
+      false, // decompose_errors
+      false, // fold_loops
+      false, // allow_gauge_detectors
+      0.0,   // approximate_disjoint_errors_threshold
+      false, // ignore_decomposition_failures
+      true); // block_decomposition_from_introducing_remnant_edges
+}
+
+/// @brief CPU compiler using the same Stim settings as the CLI reference.
+struct HostDriver {
+  /// @brief Snapshot of the circuit used by the no-argument overload.
+  stim::Circuit circuit;
+
+  /// @brief Create a Stim driver for the full correlation model (L2).
+  HOST static auto
+  fromStimCircuit(const stim::Circuit &circuit,
+                  CorrelationLevel level = CorrelationLevel::L2) -> HostDriver {
+    if (level != CorrelationLevel::L2) {
+      throw std::invalid_argument("The Stim host backend supports only L2. L0 "
+                                  "and L1 require a GPU backend.");
+    }
+    return HostDriver{circuit};
+  }
+
+  /// @brief Compile the most recently stored circuit.
+  HOST auto compileDetectorErrorModel() const -> stim::DetectorErrorModel {
+    return compileWithStim(circuit);
+  }
+
+  /// @brief Replace the stored circuit only after compilation succeeds.
+  HOST auto compileDetectorErrorModel(stim::Circuit input)
+      -> stim::DetectorErrorModel {
+    auto dem = compileWithStim(input);
+    circuit = std::move(input);
+    return dem;
+  }
+};
+
 /// @brief Non-owning view of driver graph, sense, error, and scratch buffers.
 /// @tparam Layout Layout policy.
 template <typename Layout>
@@ -31,9 +74,9 @@ struct DriverView {
   ScratchpadView scratchpad;
 };
 
-/// @brief Error-analysis driver that compiles a Stim circuit to a DEM.
-/// @tparam Storage Compute storage and associated host transfer policy.
-/// @tparam Compute Compute policy (e.g. `CUDACompute`, `HostCompute`).
+/// @brief GPU driver for the GreenPeas error-analysis pipeline.
+/// @tparam Storage Device storage and associated host transfer policy.
+/// @tparam Compute GPU compute policy, e.g. `CUDACompute`.
 /// @tparam Layout Layout policy.
 /// @tparam Level Correlation level.
 /// @tparam W Maximum packed class width.
@@ -42,7 +85,7 @@ template <typename Storage,
           typename Layout,
           CorrelationLevel Level,
           size_t W = 32>
-struct Driver {
+struct GPUDriver {
   using TransferStorage = typename Storage::TransferStorage;
   using ParsedCircuit = Circuit<Layout, Level, TransferStorage>;
 
@@ -69,7 +112,7 @@ struct Driver {
 
   /// @brief Construct a driver around an existing SM circuit.
   /// @param circuit Parsed syndrome-measurement circuit (moved).
-  HOST explicit Driver(ParsedCircuit circuit)
+  HOST explicit GPUDriver(ParsedCircuit circuit)
       : circuit(std::move(circuit)), graph(this->circuit.parameters.numNodes()),
         sense(this->circuit.parameters.numNodes(),
               this->circuit.parameters.numMeasurements,
@@ -81,8 +124,8 @@ struct Driver {
   /// @brief Copy a parsed circuit into the driver's host transfer storage.
   template <typename OtherStorage>
   requires(!std::is_same_v<OtherStorage, TransferStorage>) HOST
-      explicit Driver(const Circuit<Layout, Level, OtherStorage> &source)
-      : Driver(ParsedCircuit(source.parameters)) {
+      explicit GPUDriver(const Circuit<Layout, Level, OtherStorage> &source)
+      : GPUDriver(ParsedCircuit(source.parameters)) {
     circuit.stepg.graph.copyFrom(source.stepg.graph);
     circuit.stepg.probs.copyFrom(source.stepg.probs);
     circuit.sensitivityMap.copyFrom(source.sensitivityMap);
@@ -236,10 +279,19 @@ struct Driver {
   /// @brief Construct a driver by parsing @p stimCircuit.
   /// @param stimCircuit Input Stim circuit.
   /// @return Driver owning the parsed SM circuit and workspaces.
-  HOST static auto fromStimCircuit(const stim::Circuit &stimCircuit) -> Driver {
-    return Driver(ParsedCircuit::fromStimCircuit(stimCircuit));
+  HOST static auto fromStimCircuit(const stim::Circuit &stimCircuit)
+      -> GPUDriver {
+    return GPUDriver(ParsedCircuit::fromStimCircuit(stimCircuit));
   }
 };
+
+/// @brief Preserve the original C++ name for existing GPU clients.
+template <typename Storage,
+          typename Compute,
+          typename Layout,
+          CorrelationLevel Level,
+          size_t W = 32>
+using Driver = GPUDriver<Storage, Compute, Layout, Level, W>;
 
 } // namespace gp
 

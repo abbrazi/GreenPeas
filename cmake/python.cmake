@@ -12,9 +12,10 @@ if(NOT pybind11_FOUND)
 endif()
 
 set(GPPY_SOURCES
-  "${PROJECT_SOURCE_DIR}/source/GreenPeasPy.${GP_EXT}"
+  "${PROJECT_SOURCE_DIR}/source/GreenPeasPy.cpp"
   "${PROJECT_SOURCE_DIR}/source/QEC/Codes/Codes.pybind.cpp"
-  "${PROJECT_SOURCE_DIR}/source/QEC/ErrorAnalysis/ErrorAnalysis.pybind.${GP_EXT}"
+  "${PROJECT_SOURCE_DIR}/source/QEC/ErrorAnalysis/ErrorAnalysis.pybind.cpp"
+  "${PROJECT_SOURCE_DIR}/source/QEC/ErrorAnalysis/Driver.pybind.${GP_EXT}"
 )
 
 pybind11_add_module(_gppy ${GPPY_SOURCES})

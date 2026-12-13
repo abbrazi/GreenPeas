@@ -37,7 +37,7 @@ struct Cli {
   /// == Aliases ===============================================================
 
   template <CorrelationLevel Level>
-  using CompilerDriver = Driver<Storage, Compute, Layout, Level>;
+  using CompilerDriver = GPUDriver<Storage, Compute, Layout, Level>;
 
   using Duration = std::chrono::microseconds;
 
@@ -276,18 +276,6 @@ struct Cli {
   }
 
   // == Compile helpers =======================================================
-
-  /// @brief Compile a detector error model with Stim.
-  HOST static auto compileWithStim(const stim::Circuit &stimCircuit) -> DEM {
-    return stim::ErrorAnalyzer::circuit_to_detector_error_model(
-        stimCircuit,
-        false, // decompose_errors
-        false, // fold_loops
-        false, // allow_gauge_detectors
-        0.0,   // approximate_disjoint_errors_threshold
-        false, // ignore_decomposition_failures
-        true); // block_decomposition_from_introducing_remnant_edges
-  }
 
   /// @brief Compile DEM for @p circuit with GreenPeas @p n times.
   template <CorrelationLevel Level>
@@ -607,9 +595,9 @@ struct Cli {
     const auto shotsNoX = sample(circuitNoX, n);
     const auto shots = sample(circuit, n);
 
-    using Driver0 = Driver<Storage, Compute, Layout, CorrelationLevel::L0>;
-    using Driver1 = Driver<Storage, Compute, Layout, CorrelationLevel::L1>;
-    using Driver2 = Driver<Storage, Compute, Layout, CorrelationLevel::L2>;
+    using Driver0 = CompilerDriver<CorrelationLevel::L0>;
+    using Driver1 = CompilerDriver<CorrelationLevel::L1>;
+    using Driver2 = CompilerDriver<CorrelationLevel::L2>;
 
     auto driver0 = Driver0::fromStimCircuit(circuitNoX);
     auto driver1 = Driver1::fromStimCircuit(circuit);
@@ -635,7 +623,7 @@ struct Cli {
                             double p,
                             std::string_view filename,
                             size_t j) {
-    using Driver0 = Driver<Storage, Compute, Layout, CorrelationLevel::L0>;
+    using Driver0 = CompilerDriver<CorrelationLevel::L0>;
     const size_t batchSize = std::max<size_t>(1, j);
     MeasurementStrategy strategy = MeasurementStrategy::Static;
 

@@ -10,6 +10,9 @@ namespace gp::pybind {
 /// @param error_analysis Target pybind11 module.
 void bindErrorAnalysis(pybind11::module_ &error_analysis);
 
+/// @brief Bind the compiler driver selected at build time.
+void bindDriver(pybind11::module_ &error_analysis);
+
 } // namespace gp::pybind
 
 #endif // GREENPEAS_QEC_ERRORANALYSIS_PYBIND_HPP
