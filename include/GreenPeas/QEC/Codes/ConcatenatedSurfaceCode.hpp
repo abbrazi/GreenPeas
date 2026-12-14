@@ -4,13 +4,21 @@
 /// Standard headers
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <numeric>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 /// Project headers
+#include "GreenPeas/Common.hpp"
 #include "GreenPeas/QEC/Codes/Code.hpp"
+
+/// External headers
+#include "stim.h"
 
 namespace gp {
 
@@ -27,6 +35,18 @@ enum class MeasurementStrategy : uint32_t {
   /// Measure outer checks selected by inner flag diffs.
   Adaptive = 1
 };
+
+/// @brief Convert a measurement strategy to its lowercase name.
+HOST inline auto toString(MeasurementStrategy strategy) -> const char * {
+  switch (strategy) {
+  case MeasurementStrategy::Static:
+    return "static";
+  case MeasurementStrategy::Adaptive:
+    return "adaptive";
+  default:
+    throw std::invalid_argument("Unknown measurement strategy.");
+  }
+}
 
 /// @brief Circuit-level and phenomenological Stim circuit pair.
 struct CircuitPair {

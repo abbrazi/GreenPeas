@@ -70,6 +70,22 @@ auto computeStd(const std::vector<Duration> &times, double avg) -> double {
   return std::sqrt(variance);
 }
 
+/// @brief Drop one minimum and one maximum if at least one sample remains.
+template <typename Duration>
+void dropTimingExtremes(std::vector<Duration> &times) {
+  if (times.size() >= 3) {
+    times.erase(std::min_element(times.begin(), times.end()));
+    times.erase(std::max_element(times.begin(), times.end()));
+  }
+}
+
+/// @brief Summarize all supplied durations without dropping samples.
+template <typename Duration>
+auto timingStats(const std::vector<Duration> &times) -> TimingStats {
+  const double avg = computeAvg(times);
+  return {avg, computeStd(times, avg)};
+}
+
 /// @brief Time a single call of a callable.
 /// @tparam Duration Result duration type (e.g. `std::chrono::microseconds`).
 /// @tparam F Type of the callable.
@@ -106,13 +122,11 @@ auto time(size_t n, bool dropOutliers, F &&f, Args &&...args) -> TimingStats {
     times.push_back(timeOnce<Duration>(f, args...));
   }
 
-  if (dropOutliers && n >= 3) {
-    times.erase(std::min_element(times.begin(), times.end()));
-    times.erase(std::max_element(times.begin(), times.end()));
+  if (dropOutliers) {
+    dropTimingExtremes(times);
   }
 
-  const double avg = computeAvg(times);
-  return TimingStats{avg, computeStd(times, avg)};
+  return timingStats(times);
 }
 
 } // namespace gp
