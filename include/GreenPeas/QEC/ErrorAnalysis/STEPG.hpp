@@ -38,8 +38,8 @@ struct STCoord {
 /// graph (DAG), where nodes denote potential Pauli error locations and edges
 /// correspond to gate-induced transformations ("flows") through time.
 ///
-/// It is a wrapper around a Graph<HostStorage> with semantics for adding or
-/// removing flows between pairs of source-target nodes given by s-t coords.
+/// @tparam Storage Host storage for edges and error probabilities.
+template <typename Storage = HostStorage>
 struct STEPG {
   /// @brief Number of time layers.
   uint32_t numLayers;
@@ -51,10 +51,10 @@ struct STEPG {
   uint32_t numNodes;
 
   /// @brief Backing binary graph.
-  Graph<HostStorage> graph;
+  Graph<Storage> graph;
 
   /// @brief Error node probabilities.
-  Vector<uint32_t, double, HostStorage> probs;
+  Vector<uint32_t, double, Storage> probs;
 
   /// @brief Construct a STEPG from:
   /// @param numLayers The number of time layers.

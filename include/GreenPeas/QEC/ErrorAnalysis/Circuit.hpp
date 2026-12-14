@@ -1,6 +1,9 @@
 #ifndef GREENPEAS_QEC_ERRORANALYSIS_CIRCUIT_HPP
 #define GREENPEAS_QEC_ERRORANALYSIS_CIRCUIT_HPP
 
+/// Standard headers
+#include <stdexcept>
+
 /// Project headers
 #include "GreenPeas/Common.hpp"
 #include "GreenPeas/Core/Matrix.hpp"
@@ -14,6 +17,37 @@
 #include "stim.h"
 
 namespace gp {
+
+/// @brief Check that circuit counts and derived indices fit in 32 bits.
+template <CorrelationLevel Level>
+HOST void validateCircuitSize(const stim::CircuitStats &stats) {
+  // The final layer follows the last tick.
+  if (stats.num_ticks >= UINT32_MAX) {
+    throw std::overflow_error("Layer count exceeds 32 bits.");
+  }
+  if (stats.num_measurements > UINT32_MAX) {
+    throw std::overflow_error("Measurement count exceeds 32 bits.");
+  }
+
+  // Detectors and observables share one index space.
+  if (stats.num_detectors > UINT32_MAX) {
+    throw std::overflow_error("Detector count exceeds 32 bits.");
+  }
+  if (stats.num_observables > UINT32_MAX) {
+    throw std::overflow_error("Observable count exceeds 32 bits.");
+  }
+  if (stats.num_detectors + stats.num_observables > UINT32_MAX) {
+    throw std::overflow_error(
+        "Combined detector and observable count exceeds 32 bits.");
+  }
+
+  const uint64_t numLayers = stats.num_ticks + 1;
+  const uint64_t nodesPerLayer =
+      uint64_t{stats.num_qubits} * Mixer<Level>::numNodesPerQubit;
+  if (nodesPerLayer > UINT32_MAX / numLayers) {
+    throw std::overflow_error("Error node count exceeds 32 bits.");
+  }
+}
 
 /// @brief Parameters of a syndrome measurement (SM) circuit.
 /// @tparam Level Correlation level.
@@ -67,15 +101,12 @@ struct CircuitParameters {
   /// @return Circuit parameters derived from `stats`.
   HOST static auto fromStimCircuitStats(const stim::CircuitStats &stats)
       -> CircuitParameters {
-    CircuitParameters parameters;
-
-    parameters.numQubits = stats.num_qubits;
-    parameters.numLayers = stats.num_ticks + 1;
-    parameters.numMeasurements = stats.num_measurements;
-    parameters.numDetectors = stats.num_detectors;
-    parameters.numObservables = stats.num_observables;
-
-    return parameters;
+    validateCircuitSize<Level>(stats);
+    return {stats.num_qubits,
+            static_cast<uint32_t>(stats.num_ticks + 1),
+            static_cast<uint32_t>(stats.num_measurements),
+            static_cast<uint32_t>(stats.num_detectors),
+            static_cast<uint32_t>(stats.num_observables)};
   }
 };
 
@@ -194,16 +225,21 @@ struct CircuitCounters {
 ///
 /// @tparam Layout Layout policy for initial sensitivity matrix.
 /// @tparam Level Correlation level.
-template <typename Layout, CorrelationLevel Level>
+/// @tparam Storage Host storage for circuit inputs.
+template <typename Layout,
+          CorrelationLevel Level,
+          typename Storage = HostStorage>
 struct Circuit {
+  using ErrorMixer = Mixer<Level, Storage>;
+
   /// @brief Circuit parameters.
   CircuitParameters<Level> parameters;
 
   /// @brief Space-time error propagation graph (STEPG).
-  STEPG stepg;
+  STEPG<Storage> stepg;
 
   /// @brief Compressed sensitivity map.
-  CircuitSensitivityMap<HostStorage, Layout> sensitivityMap;
+  CircuitSensitivityMap<Storage, Layout> sensitivityMap;
 
   /// @brief Layer, measurement, and detector counters.
   CircuitCounters counters;
@@ -285,25 +321,31 @@ struct Circuit {
     }
   }
 
-  /// @brief Apply a Stim DETECTOR instruction.
-  /// @param op Stim DETECTOR instruction.
-  HOST auto applyDetector(const stim::CircuitInstruction &op) {
-    const uint32_t col = counters.detector / 64;
-    const uint32_t bit = counters.detector % 64;
-
-    counters.detector++;
-
+  /// @brief XOR measurement records into a detector or observable parity.
+  HOST void applyParity(const stim::CircuitInstruction &op, uint32_t index) {
+    const uint32_t col = index / 64;
+    const uint64_t mask = uint64_t{1} << (index % 64);
     for (const auto &target : op.targets) {
-      const uint32_t row = target.rec_offset() + (int32_t)counters.measurement;
-
-      sensitivityMap.vals(row, col) |= 1ULL << bit;
+      if (!target.is_measurement_record_target()) {
+        throw std::invalid_argument("Expected a measurement record target.");
+      }
+      const uint32_t lookback = -target.rec_offset();
+      if (lookback == 0 || lookback > counters.measurement) {
+        throw std::invalid_argument("Measurement record out of range.");
+      }
+      sensitivityMap.vals(counters.measurement - lookback, col) ^= mask;
     }
   }
 
-  /// @brief Apply a Stim OBSERVABLE_INCLUDE instruction.
-  /// @param op Stim OBSERVABLE_INCLUDE instruction.
+  /// @brief Detectors are numbered by their order of appearance.
+  HOST void applyDetector(const stim::CircuitInstruction &op) {
+    applyParity(op, counters.detector++);
+  }
+
+  /// @brief An observable can be declared before detectors or in several parts.
   HOST void applyObservableInclude(const stim::CircuitInstruction &op) {
-    applyDetector(op);
+    const auto id = static_cast<uint32_t>(op.args[0]);
+    applyParity(op, parameters.numDetectors + id);
   }
 
   /// @brief Apply a Stim TICK instruction.
@@ -314,24 +356,22 @@ struct Circuit {
   /// @param q Qubit index.
   /// @param p Measurement flip probability.
   HOST void applyM(uint32_t q, double p) {
-    const uint32_t row = Mixer<Level>::applyXError(stepg, q, counters.layer, p);
+    const uint32_t row = ErrorMixer::applyXError(stepg, q, counters.layer, p);
     sensitivityMap.keys[counters.measurement++] = row;
   }
 
   /// @brief Apply a Stim M instruction.
   /// @param op Stim M instruction.
-  HOST auto applyM(const stim::CircuitInstruction &op) {
-    applyToEach(
-        op.targets, op.args[0], [this](uint32_t qubit, double probability) {
-          this->applyM(qubit, probability);
-        });
+  HOST void applyM(const stim::CircuitInstruction &op) {
+    const double p = op.args.empty() ? 0 : op.args[0];
+    applyToEach(op.targets, p, [this](uint32_t qubit, double probability) {
+      this->applyM(qubit, probability);
+    });
   }
 
   /// @brief Apply a Z-basis reset on qubit @p q.
   /// @param q Qubit index.
-  HOST void applyR(uint32_t q) {
-    Mixer<Level>::applyR(stepg, q, counters.layer);
-  }
+  HOST void applyR(uint32_t q) { ErrorMixer::applyR(stepg, q, counters.layer); }
 
   /// @brief Apply a Stim R instruction.
   /// @param op Stim R instruction.
@@ -344,7 +384,7 @@ struct Circuit {
   /// @param c Control qubit index.
   /// @param t Target qubit index.
   HOST void applyCX(uint32_t c, uint32_t t) {
-    Mixer<Level>::applyCX(stepg, c, t, counters.layer);
+    ErrorMixer::applyCX(stepg, c, t, counters.layer);
   }
 
   /// @brief Apply a Stim CX instruction.
@@ -357,9 +397,7 @@ struct Circuit {
 
   /// @brief Apply a Hadamard gate on qubit @p q.
   /// @param q Qubit index.
-  HOST void applyH(uint32_t q) {
-    Mixer<Level>::applyH(stepg, q, counters.layer);
-  }
+  HOST void applyH(uint32_t q) { ErrorMixer::applyH(stepg, q, counters.layer); }
 
   /// @brief Apply a Stim H instruction.
   /// @param op Stim H instruction.
@@ -372,7 +410,7 @@ struct Circuit {
   /// @param q Qubit index.
   /// @param p Depolarizing probability.
   HOST void applyDepolarize1(uint32_t q, double p) {
-    Mixer<Level>::applyDepolarize1(stepg, q, counters.layer, p);
+    ErrorMixer::applyDepolarize1(stepg, q, counters.layer, p);
   }
 
   /// @brief Apply a Stim DEPOLARIZE1 instruction.
@@ -389,7 +427,7 @@ struct Circuit {
   /// @param q1 Second qubit index.
   /// @param p Depolarizing probability.
   HOST void applyDepolarize2(uint32_t q0, uint32_t q1, double p) {
-    Mixer<Level>::applyDepolarize2(stepg, q0, q1, counters.layer, p);
+    ErrorMixer::applyDepolarize2(stepg, q0, q1, counters.layer, p);
   }
 
   /// @brief Apply a Stim DEPOLARIZE2 instruction.
@@ -407,7 +445,7 @@ struct Circuit {
   /// @param q Qubit index.
   /// @param p Error probability.
   HOST void applyXError(uint32_t q, double p) {
-    Mixer<Level>::applyXError(stepg, q, counters.layer, p);
+    ErrorMixer::applyXError(stepg, q, counters.layer, p);
   }
 
   /// @brief Apply a Stim X_ERROR instruction.
@@ -463,7 +501,7 @@ struct Circuit {
 
   /// @brief Initialise the STEPG with default X/Z flows between layers.
   HOST void initialise() {
-    Mixer<Level>::initialise(stepg, parameters.numQubits, parameters.numLayers);
+    ErrorMixer::initialise(stepg, parameters.numQubits, parameters.numLayers);
   }
 
   /// @brief Parse a Stim circuit into the circuit's existing buffers.
@@ -472,6 +510,11 @@ struct Circuit {
     fitto(CircuitParameters<Level>::fromStimCircuitStats(
         circuit.compute_stats()));
     reset();
+    applyOperations(circuit);
+  }
+
+  /// @brief Populate a freshly constructed or reset circuit.
+  HOST void applyOperations(const stim::Circuit &circuit) {
     initialise();
     circuit.for_each_operation(
         [&](const stim::CircuitInstruction &op) { applyOp(op); });
@@ -483,7 +526,8 @@ struct Circuit {
   HOST static auto fromStimCircuit(const stim::Circuit &circuit) -> Circuit {
     Circuit native(CircuitParameters<Level>::fromStimCircuitStats(
         circuit.compute_stats()));
-    native.parseFromStimCircuit(circuit);
+    // Fresh circuit storage already has empty flows and zero probabilities.
+    native.applyOperations(circuit);
     return native;
   }
 

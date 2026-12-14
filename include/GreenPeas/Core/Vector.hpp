@@ -69,21 +69,14 @@ struct Vector {
 
   /// @brief Copy constructor.
   /// @param other Vector to copy from.
-  HOST Vector(const Vector &other) : maxSize(other.size), size(other.size) {
-    data = Storage::template allocate<ValueT>(maxSize);
-    Storage::copyFrom(data, other.data, size, Storage{});
-  }
+  HOST Vector(const Vector &other) : Vector(other.size) { other.copyTo(*this); }
 
   /// @brief Copy assignment.
   /// @param other Vector to copy from.
   /// @return Reference to `*this`.
   HOST auto operator=(const Vector &other) -> Vector & {
     if (this != &other) {
-      Storage::deallocate(data);
-      maxSize = other.size;
-      size = other.size;
-      data = Storage::template allocate<ValueT>(maxSize);
-      Storage::copyFrom(data, other.data, size, Storage{});
+      *this = Vector(other);
     }
     return *this;
   }
@@ -120,6 +113,15 @@ struct Vector {
       throw std::runtime_error("Vector: newSize exceeds maxSize.");
     }
     size = newSize;
+  }
+
+  /// @brief Reuse capacity or allocate a larger buffer without copying data.
+  HOST void resizeForOverwrite(IndexT newSize) {
+    if (newSize > maxSize) {
+      *this = Vector(newSize);
+    } else {
+      size = newSize;
+    }
   }
 
   /// @brief Subscript access (non-const).

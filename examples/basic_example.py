@@ -1,4 +1,4 @@
-"""Compile DEMs for BB code circuits on the GPU (buffer reuse)."""
+"""Compile DEMs for BB code circuits with one driver."""
 
 from __future__ import annotations
 
@@ -21,14 +21,14 @@ def iter_circuits() -> Iterator[tuple[int, stim.Circuit]]:
 # Construct the max circuit.
 max_circuit = get_max_circuit()
 
-# Construct the compiler driver the max circuit.
+# Start with the largest circuit so CUDA can reuse its buffers.
 driver = gp.get_driver(max_circuit)
 
 # Compile the DEM for max circuit.
 dem = driver.compile_detector_error_model()
 print(f"distance 18: {dem.num_errors} errors")
 
-# Reuse the same buffers for the smaller circuits.
+# Reuse the same driver for the smaller circuits.
 for distance, circuit in iter_circuits():
     dem = driver.compile_detector_error_model(circuit)
     print(f"distance {distance}: {dem.num_errors} errors")

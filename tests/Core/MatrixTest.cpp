@@ -60,6 +60,16 @@ static void testMatrixDimensionsGreaterThan() {
 
 // --- Matrix  ---
 
+static void testMatrixSizeOverflow() {
+  bool threw = false;
+  try {
+    HostMatrix<ColMajorLayout> matrix(1u << 27, 32);
+  } catch (const std::overflow_error &) {
+    threw = true;
+  }
+  REQUIRE(threw);
+}
+
 template <typename Layout>
 static void testMatrixExplicitConstructorFromDimensions() {
   MatrixDimensions<uint32_t> dims{2, 3};
@@ -148,7 +158,8 @@ template <typename Layout>
 static void testMatrixMoveConstructor() {
   resetCountingStorage();
 
-  CountingMatrix<Layout> src(2, 3);
+  CountingMatrix<Layout> src(4, 5);
+  src.fitto(2, 3);
   src(1, 1) = 13;
 
   const auto srcData = src.data;
@@ -171,7 +182,8 @@ template <typename Layout>
 static void testMatrixMoveAssignment() {
   resetCountingStorage();
 
-  CountingMatrix<Layout> src(2, 3);
+  CountingMatrix<Layout> src(4, 5);
+  src.fitto(2, 3);
   src(1, 0) = 17;
 
   const auto srcData = src.data;
@@ -357,6 +369,7 @@ auto main() -> int {
   // --- Matrix ---
 
   // Constructors
+  testMatrixSizeOverflow();
   testMatrixExplicitConstructorFromDimensions<RowMajorLayout>();
   testMatrixExplicitConstructorFromDimensions<ColMajorLayout>();
   testMatrixConstructorFromDimensions<RowMajorLayout>();

@@ -2,6 +2,7 @@
 #define GREENPEAS_CORE_MATRIX_HPP
 
 /// Standard headers
+#include <limits>
 #include <stdexcept>
 
 /// Project headers
@@ -97,6 +98,10 @@ struct Matrix {
   /// @param dims Initial dimensions (also max dimensions).
   HOST explicit Matrix(const MatrixDimensions<IndexT> &dims)
       : maxDimensions(dims), dimensions(maxDimensions) {
+    if (dims.numRows != 0 &&
+        dims.numCols > std::numeric_limits<IndexT>::max() / dims.numRows) {
+      throw std::overflow_error("Matrix size exceeds the index range.");
+    }
     data = Storage::template allocate<ValueT>(maxDimensions.size());
   }
 
@@ -110,28 +115,21 @@ struct Matrix {
   HOST ~Matrix() { Storage::deallocate(data); }
 
   /// @brief Copy constructor.
-  HOST Matrix(const Matrix &other)
-      : maxDimensions(other.dimensions), dimensions(maxDimensions) {
-    const IndexT size = dimensions.size();
-    data = Storage::template allocate<ValueT>(size);
-    Storage::copyFrom(data, other.data, size, Storage{});
+  HOST Matrix(const Matrix &other) : Matrix(other.dimensions) {
+    other.copyTo(*this);
   }
 
   /// @brief Copy assignment.
   HOST auto operator=(const Matrix &other) -> Matrix & {
     if (this != &other) {
-      Storage::deallocate(data);
-      maxDimensions = other.dimensions;
-      dimensions = maxDimensions;
-      data = Storage::template allocate<ValueT>(dimensions.size());
-      Storage::copyFrom(data, other.data, dimensions.size(), Storage{});
+      *this = Matrix(other);
     }
     return *this;
   }
 
   /// @brief Move constructor.
   HOST Matrix(Matrix &&other) noexcept
-      : maxDimensions(other.maxDimensions), dimensions(maxDimensions),
+      : maxDimensions(other.maxDimensions), dimensions(other.dimensions),
         data(other.data) {
     other.data = nullptr;
     other.maxDimensions = MatrixDimensions<IndexT>{};
@@ -143,7 +141,7 @@ struct Matrix {
     if (this != &other) {
       Storage::deallocate(data);
       maxDimensions = other.maxDimensions;
-      dimensions = maxDimensions;
+      dimensions = other.dimensions;
       data = other.data;
       other.data = nullptr;
       other.maxDimensions = MatrixDimensions<IndexT>{};

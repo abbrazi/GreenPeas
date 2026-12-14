@@ -85,8 +85,11 @@ HOST inline constexpr uint32_t getNodeOffset(NodeType type) {
 
 /// @brief Error mixer for gates and noise channels.
 /// @tparam Level Correlation level.
-template <CorrelationLevel Level>
+/// @tparam Storage Host storage for the propagation graph.
+template <CorrelationLevel Level, typename Storage = HostStorage>
 struct Mixer {
+  using STEPG = gp::STEPG<Storage>;
+
   /// @brief Number of Pauli error nodes per qubit.
   static constexpr uint32_t numNodesPerQubit = getNumNodesPerQubit(Level);
 

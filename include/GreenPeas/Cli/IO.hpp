@@ -2,6 +2,7 @@
 #define GREENPEAS_CLI_IO_HPP
 
 /// Standard headers
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -11,6 +12,7 @@
 
 /// Project headers
 #include "GreenPeas/Common.hpp"
+#include "GreenPeas/Perf/Timing.hpp"
 
 namespace gp {
 
@@ -41,17 +43,30 @@ HOST inline void writeResultsCsvHeader(std::string_view filename,
   out << header << '\n';
 }
 
-/// @brief Append a CSV data row under `ae/results/`.
-/// @param filename Result CSV filename.
-/// @param row Comma-separated data row (no trailing newline).
-HOST inline void appendResultsCsvRow(std::string_view filename,
-                                     std::string_view row) {
+/// @brief A decode result contributes three consecutive CSV columns.
+struct DecodeResult {
+  size_t fails{};
+  TimingStats timing{};
+};
+
+HOST inline auto operator<<(std::ostream &out, const DecodeResult &result)
+    -> std::ostream & {
+  return out << result.fails << ',' << result.timing;
+}
+
+/// @brief Append fields in the same order as the results header.
+template <typename First, typename... Rest>
+HOST void appendResultsCsvRow(std::string_view filename,
+                              const First &first,
+                              const Rest &...rest) {
   const auto file = csvPath(filename);
   std::ofstream out(file, std::ios::app);
   if (!out) {
     throw std::runtime_error("Failed to append results CSV: " + file.string());
   }
-  out << row << '\n';
+  out << first;
+  ((out << ',' << rest), ...);
+  out << '\n';
 }
 
 } // namespace gp
