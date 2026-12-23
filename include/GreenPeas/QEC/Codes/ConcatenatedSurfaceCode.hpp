@@ -344,7 +344,7 @@ struct ConcatenatedSurfaceCode {
   Flags innerZCorrections;
 
   /// @brief Construct a concatenated surface code with outer distance `d`.
-  /// @param d Outer surface-code distance.
+  /// @param d Even outer surface-code distance.
   /// @param root Root data directory.
   HOST explicit ConcatenatedSurfaceCode(uint32_t d, const std::string &root)
       : Hx(PCM::fromMtx(getCodePath(CodeType::Surface, d, root) + "/Hx.mtx")),
@@ -352,6 +352,10 @@ struct ConcatenatedSurfaceCode {
         Lx(LCM::fromMtx(getCodePath(CodeType::Surface, d, root) + "/Lx.mtx")),
         Lz(LCM::fromMtx(getCodePath(CodeType::Surface, d, root) + "/Lz.mtx")),
         sim(stim::externally_seeded_rng()) {
+    if (d % 2 != 0) {
+      throw std::invalid_argument(
+          "Concatenated surface codes require an even outer distance.");
+    }
     init();
   }
 

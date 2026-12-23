@@ -4,9 +4,9 @@
 /// Standard headers
 #include <cstddef>
 #include <cstdint>
-#include <initializer_list>
 #include <string>
 #include <string_view>
+#include <vector>
 
 /// Project headers
 #include "GreenPeas/Cli/Compile.hpp"
@@ -28,12 +28,16 @@ struct Cli {
 
   static constexpr double errorRate = 0.001;
 
+  CodeType codeType = CodeType::Surface;
+  std::vector<uint32_t> distances;
+
   /// @brief Generate compilation results for single-level codes (Fig. 3(a)).
-  HOST static auto singleLevelCompile(size_t n) -> int {
+  HOST auto singleLevelCompile(size_t n) const -> int {
     log("Generating compilation results for single-level codes");
     log("Running n = " + std::to_string(n) + " shots");
 
-    constexpr std::string_view filename = "single_level_compile.csv";
+    const std::string base = "single_level_compile_";
+    const auto filename = base + toString(codeType) + ".csv";
     writeResultsCsvHeader(filename,
                           "n,code,"
                           "gp0_tavg,gp0_tstd,"
@@ -48,12 +52,13 @@ struct Cli {
   }
 
   /// @brief Generate decoding results for single-level codes (Fig. 3(b/c)).
-  HOST static auto singleLevelDecode(size_t n, size_t j) -> int {
+  HOST auto singleLevelDecode(size_t n, size_t j) const -> int {
     log("Generating decoding results for single-level codes");
     log("Running n = " + std::to_string(n) + " shots");
     log("Using j = " + std::to_string(j) + " threads");
 
-    constexpr std::string_view filename = "single_level_decode.csv";
+    const std::string base = "single_level_decode_";
+    const auto filename = base + toString(codeType) + ".csv";
     writeResultsCsvHeader(filename,
                           "n,code,"
                           "gp0_fails,gp0_tavg,gp0_tstd,"
@@ -68,7 +73,7 @@ struct Cli {
   }
 
   /// @brief Generate compilation results for multi-level codes (Fig. 6(a)).
-  HOST static auto multiLevelCompile(size_t n) -> int {
+  HOST auto multiLevelCompile(size_t n) const -> int {
     log("Generating compilation results for multi-level codes");
     log("Running n = " + std::to_string(n) + " shots");
 
@@ -88,7 +93,7 @@ struct Cli {
   }
 
   /// @brief Generate decoding results for multi-level codes (Fig. 6(b,c)).
-  HOST static auto multiLevelDecode(size_t n, size_t j) -> int {
+  HOST auto multiLevelDecode(size_t n, size_t j) const -> int {
     log("Generating decoding results for multi-level codes");
     log("Running n = " + std::to_string(n) + " shots");
     log("Using j = " + std::to_string(j) + " threads");
@@ -106,27 +111,20 @@ struct Cli {
   }
 
   template <typename Benchmark, typename... Args>
-  HOST static void forEachSingleLevelCode(Benchmark bench, Args... args) {
-    const auto run =
-        [&](const Code &code, uint32_t d, const std::string &name) {
-          log("Evaluating " + name);
-          const auto circuit0 = code.getMemory(d, errorRate, false);
-          const auto circuit1 = code.getMemory(d, errorRate);
-          bench(name, circuit0, circuit1, args...);
-        };
-
-    for (const uint32_t d : {3u, 5u, 7u, 9u}) {
-      run(SurfaceCode(d, GP_DATA_PATH), d, "surface" + std::to_string(d));
-    }
-
-    for (const uint32_t d : {6u, 10u, 12u}) {
-      run(BBCode(d, GP_DATA_PATH), d, "bb" + std::to_string(d));
+  HOST void forEachSingleLevelCode(Benchmark bench, Args... args) const {
+    for (const auto d : distances) {
+      const Code code(codeType, d, GP_DATA_PATH);
+      const auto name = toString(codeType) + std::to_string(d);
+      log("Evaluating " + name);
+      const auto circuit0 = code.getMemory(d, errorRate, false);
+      const auto circuit1 = code.getMemory(d, errorRate);
+      bench(name, circuit0, circuit1, args...);
     }
   }
 
   template <typename Benchmark, typename... Args>
-  HOST static void forEachMultiLevelCode(Benchmark bench, Args... args) {
-    for (const uint32_t d : {4u, 6u, 8u, 10u}) {
+  HOST void forEachMultiLevelCode(Benchmark bench, Args... args) const {
+    for (const auto d : distances) {
       ConcatenatedSurfaceCode code(d, GP_DATA_PATH);
       bench(code, d, errorRate, args...);
     }
