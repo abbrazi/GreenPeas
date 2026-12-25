@@ -14,6 +14,8 @@ namespace gp {
 
 /// @brief Host (CPU) heap storage.
 struct HostStorage {
+  using TransferStorage = HostStorage;
+
   /// @brief Allocate a zero-initialized array of `size` elements.
   /// @tparam T Element type.
   /// @param size Number of elements.
@@ -33,26 +35,26 @@ struct HostStorage {
 
   /// @brief Copy `size` elements from `src` to `dst` (host only).
   /// @tparam T Element type.
-  /// @tparam DestinationStorage Must be `HostStorage`.
+  /// @tparam DestinationStorage Host storage policy.
   /// @param dst Destination buffer.
   /// @param src Source buffer.
   /// @param size Number of `T` elements to copy.
   template <typename T, typename DestinationStorage>
-  requires std::is_same_v<DestinationStorage, HostStorage> HOST static void
+  requires std::is_base_of_v<HostStorage, DestinationStorage> HOST static void
   copyTo(T *dst, const T *src, size_t size, DestinationStorage) {
-    std::copy(src, src + size, dst);
+    std::copy_n(src, size, dst);
   }
 
   /// @brief Copy `size` elements from `src` to `dst` (host only).
   /// @tparam T Element type.
-  /// @tparam SourceStorage Must be `HostStorage`.
+  /// @tparam SourceStorage Host storage policy.
   /// @param dst Destination buffer.
   /// @param src Source buffer.
   /// @param size Number of `T` elements to copy.
   template <typename T, typename SourceStorage>
-  requires std::is_same_v<SourceStorage, HostStorage> HOST static void
+  requires std::is_base_of_v<HostStorage, SourceStorage> HOST static void
   copyFrom(T *dst, const T *src, size_t size, SourceStorage) {
-    std::copy(src, src + size, dst);
+    std::copy_n(src, size, dst);
   }
 
   /// @brief Fill `[0, size)` with `0xFF` per byte.
@@ -61,7 +63,9 @@ struct HostStorage {
   /// @param size Number of `T` elements.
   template <typename T>
   HOST static void set(T *data, size_t size) {
-    std::memset(data, 0xFF, size * sizeof(T));
+    if (size != 0) {
+      std::memset(data, 0xFF, size * sizeof(T));
+    }
   }
 
   /// @brief Zero-fill `[0, size)`.
@@ -70,7 +74,9 @@ struct HostStorage {
   /// @param size Number of `T` elements.
   template <typename T>
   HOST static void clear(T *data, size_t size) {
-    std::memset(data, 0x00, size * sizeof(T));
+    if (size != 0) {
+      std::memset(data, 0x00, size * sizeof(T));
+    }
   }
 };
 

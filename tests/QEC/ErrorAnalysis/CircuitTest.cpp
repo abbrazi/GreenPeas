@@ -1,4 +1,5 @@
 /// Standard headers
+#include <string_view>
 #include <vector>
 
 /// Helper headers
@@ -68,8 +69,43 @@ static void testCircuitApplyOpObservableInclude() {
 
   circuit.applyOp(op);
 
-  REQUIRE(circuit.counters.detector == 2);
-  REQUIRE(circuit.sensitivityMap.vals(1, 0) == 2ULL);
+  REQUIRE(circuit.counters.detector == 1);
+  REQUIRE(circuit.sensitivityMap.vals(1, 0) == 4ULL);
+
+  // Repeated inclusion in the same observable cancels modulo two.
+  circuit.applyOp(op);
+  REQUIRE(circuit.sensitivityMap.vals(1, 0) == 0);
+}
+
+template <typename Layout>
+static void testCircuitMeasurementParity() {
+  using TestCircuit = Circuit<Layout, CorrelationLevel::L2>;
+  const auto circuit = TestCircuit::fromStimCircuit(stim::Circuit(R"(
+      M 0 1 2
+      OBSERVABLE_INCLUDE(1) rec[-2]
+      DETECTOR rec[-3] rec[-1] rec[-1]
+      OBSERVABLE_INCLUDE(0) rec[-3]
+      DETECTOR rec[-2]
+      OBSERVABLE_INCLUDE(1) rec[-1]
+  )"));
+
+  // From least to most significant bit, the flags are D0, D1, L0, L1.
+  REQUIRE(circuit.sensitivityMap.vals(0, 0) == 0b0101);
+  REQUIRE(circuit.sensitivityMap.vals(1, 0) == 0b1010);
+  REQUIRE(circuit.sensitivityMap.vals(2, 0) == 0b1000);
+  REQUIRE(circuit.stepg.probs[0] == 0);
+}
+
+template <typename Layout>
+static void testCircuitInvalidLookback() {
+  bool threw = false;
+  try {
+    Circuit<Layout, CorrelationLevel::L2>::fromStimCircuit(
+        stim::Circuit("M 0\nDETECTOR rec[-2]"));
+  } catch (const std::invalid_argument &) {
+    threw = true;
+  }
+  REQUIRE(threw);
 }
 
 template <typename Layout>
@@ -343,6 +379,28 @@ static void testCircuitApplyOpUnsupported() {
   REQUIRE(threw);
 }
 
+static void testCircuitSizeOverflow() {
+  const auto failsWith = [](const stim::CircuitStats &stats,
+                            std::string_view count) {
+    try {
+      CircuitParameters<CorrelationLevel::L2>::fromStimCircuitStats(stats);
+    } catch (const std::overflow_error &e) {
+      return std::string_view(e.what()).starts_with(count);
+    }
+    return false;
+  };
+
+  constexpr uint64_t tooMany = uint64_t{UINT32_MAX} + 1;
+  REQUIRE(failsWith({.num_ticks = UINT32_MAX}, "Layer count"));
+  REQUIRE(failsWith({.num_measurements = tooMany}, "Measurement count"));
+  REQUIRE(failsWith({.num_detectors = tooMany}, "Detector count"));
+  REQUIRE(failsWith({.num_observables = tooMany}, "Observable count"));
+  REQUIRE(failsWith({.num_detectors = UINT32_MAX, .num_observables = 1},
+                    "Combined detector and observable count"));
+  REQUIRE(
+      failsWith({.num_qubits = 1, .num_ticks = 1u << 29}, "Error node count"));
+}
+
 template <typename Layout>
 static void runCircuitTests() {
   // Constructor
@@ -353,6 +411,8 @@ static void runCircuitTests() {
 
   // Circuit::applyOp [OBSERVABLE_INCLUDE]
   testCircuitApplyOpObservableInclude<Layout>();
+  testCircuitMeasurementParity<Layout>();
+  testCircuitInvalidLookback<Layout>();
 
   // Circuit::applyOp [TICK]
   testCircuitApplyOpTick<Layout>();
@@ -385,6 +445,7 @@ static void runCircuitTests() {
 int main() {
   // --- Circuit ---
 
+  testCircuitSizeOverflow();
   runCircuitTests<RowMajorLayout>();
   runCircuitTests<ColMajorLayout>();
 

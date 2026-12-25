@@ -4,13 +4,21 @@
 /// Standard headers
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <numeric>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 /// Project headers
+#include "GreenPeas/Common.hpp"
 #include "GreenPeas/QEC/Codes/Code.hpp"
+
+/// External headers
+#include "stim.h"
 
 namespace gp {
 
@@ -27,6 +35,18 @@ enum class MeasurementStrategy : uint32_t {
   /// Measure outer checks selected by inner flag diffs.
   Adaptive = 1
 };
+
+/// @brief Convert a measurement strategy to its lowercase name.
+HOST inline auto toString(MeasurementStrategy strategy) -> const char * {
+  switch (strategy) {
+  case MeasurementStrategy::Static:
+    return "static";
+  case MeasurementStrategy::Adaptive:
+    return "adaptive";
+  default:
+    throw std::invalid_argument("Unknown measurement strategy.");
+  }
+}
 
 /// @brief Circuit-level and phenomenological Stim circuit pair.
 struct CircuitPair {
@@ -324,7 +344,7 @@ struct ConcatenatedSurfaceCode {
   Flags innerZCorrections;
 
   /// @brief Construct a concatenated surface code with outer distance `d`.
-  /// @param d Outer surface-code distance.
+  /// @param d Even outer surface-code distance.
   /// @param root Root data directory.
   HOST explicit ConcatenatedSurfaceCode(uint32_t d, const std::string &root)
       : Hx(PCM::fromMtx(getCodePath(CodeType::Surface, d, root) + "/Hx.mtx")),
@@ -332,6 +352,10 @@ struct ConcatenatedSurfaceCode {
         Lx(LCM::fromMtx(getCodePath(CodeType::Surface, d, root) + "/Lx.mtx")),
         Lz(LCM::fromMtx(getCodePath(CodeType::Surface, d, root) + "/Lz.mtx")),
         sim(stim::externally_seeded_rng()) {
+    if (d % 2 != 0) {
+      throw std::invalid_argument(
+          "Concatenated surface codes require an even outer distance.");
+    }
     init();
   }
 

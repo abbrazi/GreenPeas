@@ -8,17 +8,19 @@ It is up to an order of magnitude faster than standard CPU methods (see [paper](
 
 ## Prerequisites
 
-- NVIDIA GPU and a working CUDA toolkit
+- NVIDIA GPU and a working CUDA toolkit for GPU acceleration and artifact evaluation
 - CMake ≥ 3.27 and Ninja
 - Dev container (recommended): reopen the repo in the GreenPeas container from VS Code
 
 ## Quick start
 
-1. Source the setup script with the compute capability `XX` of your GPU card, e.g., `120` for Blackwell:
+1. For CUDA, source the setup script with your GPU's compute capability `XX`, e.g., `120` for Blackwell.
 
     ```sh
     source ./scripts/setup.sh XX
     ```
+
+    Skip this step for the default CPU build. Its Stim driver supports only L2.
 
 2. Install the `greenpeas` package with the optional dev dependencies:
 
@@ -37,7 +39,7 @@ It is up to an order of magnitude faster than standard CPU methods (see [paper](
 ## Basic API example
 
 ```python
-"""Compile DEMs for BB code circuits on the GPU (buffer reuse)."""
+"""Compile DEMs for BB code circuits with one driver."""
 
 from __future__ import annotations
 
@@ -60,14 +62,14 @@ def iter_circuits() -> Iterator[tuple[int, stim.Circuit]]:
 # Construct the max circuit.
 max_circuit = get_max_circuit()
 
-# Construct the compiler driver the max circuit.
+# Start with the largest circuit so CUDA can reuse its buffers.
 driver = gp.get_driver(max_circuit)
 
 # Compile the DEM for max circuit.
 dem = driver.compile_detector_error_model()
 print(f"distance 18: {dem.num_errors} errors")
 
-# Reuse the same buffers for the smaller circuits.
+# Reuse the same driver for the smaller circuits.
 for distance, circuit in iter_circuits():
     dem = driver.compile_detector_error_model(circuit)
     print(f"distance {distance}: {dem.num_errors} errors")

@@ -41,7 +41,19 @@ static void testConcatenatedSurfaceCodeGetMemory(const TestCase &testCase) {
   REQUIRE(circuits.pheno == expectedPheno);
 }
 
+static void testConcatenatedSurfaceCodeRejectsOddDistance() {
+  bool threw = false;
+  try {
+    ConcatenatedSurfaceCode(3, GP_DATA_PATH);
+  } catch (const std::invalid_argument &) {
+    threw = true;
+  }
+  REQUIRE(threw);
+}
+
 auto main() -> int {
+  testConcatenatedSurfaceCodeRejectsOddDistance();
+
   const std::string root = GP_DATA_PATH;
   const TestCase cases[] = {
       {4,

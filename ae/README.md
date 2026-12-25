@@ -45,14 +45,16 @@ Subcommands:
 Example:
 
 ```sh
-./build/gp single-level-compile -n 10000
+./build/gp single-level-compile -n 10000 --code surface --distances 3 5 7 9
+./build/gp single-level-compile -n 10000 --code bb --distances 6 10 12
+./build/gp multi-level-decode -n 10000 --distances 4 6 -jd 32 -jc 8
 ```
 
 Each subcommand writes a CSV under `ae/results/`:
 
 | Command | Output |
 | --- | --- |
-| `single-level-compile` | `ae/results/single_level_compile.csv` |
-| `single-level-decode` | `ae/results/single_level_decode.csv` |
+| `single-level-compile` | `ae/results/single_level_compile_surface.csv` or `ae/results/single_level_compile_bb.csv` |
+| `single-level-decode` | `ae/results/single_level_decode_surface.csv` or `ae/results/single_level_decode_bb.csv` |
 | `multi-level-compile` | `ae/results/multi_level_compile.csv` |
 | `multi-level-decode` | `ae/results/multi_level_decode.csv` |

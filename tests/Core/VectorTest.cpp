@@ -157,6 +157,23 @@ static void testVectorFittoThrowsWhenExceedsMax() {
   REQUIRE(vector.size == 4);
 }
 
+static void testVectorResizeForOverwrite() {
+  resetCountingStorage();
+  CountingVector buffer(2);
+  buffer.resizeForOverwrite(5);
+  REQUIRE(buffer.maxSize == 5);
+  REQUIRE(buffer.size == 5);
+  REQUIRE(CountingStorage::allocations == 2);
+  REQUIRE(CountingStorage::deallocations == 1);
+
+  buffer.resizeForOverwrite(0);
+  REQUIRE(buffer.size == 0);
+  buffer.resizeForOverwrite(4);
+  REQUIRE(buffer.size == 4);
+  REQUIRE(buffer.maxSize == 5);
+  REQUIRE(CountingStorage::allocations == 2);
+}
+
 static void testVectorGetElement() {
   HostVector vector(5);
   constexpr uint32_t index = 2;
@@ -279,6 +296,7 @@ auto main() -> int {
   // Vector::fitto
   testVectorFittoOk();
   testVectorFittoThrowsWhenExceedsMax();
+  testVectorResizeForOverwrite();
 
   // Vector::operator[] (non-const)
   testVectorGetElement();

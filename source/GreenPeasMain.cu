@@ -1,6 +1,7 @@
 /// Standard headers
 #include <algorithm>
 #include <iostream>
+#include <string>
 #include <thread>
 
 /// External headers
@@ -21,6 +22,8 @@ auto gpMain(int argc, char **argv) -> int {
   app.require_subcommand(1);
   app.get_formatter()->column_width(50);
 
+  CUDACli cli;
+  std::string code;
   size_t shots = 0;
   size_t threads = std::max<size_t>(1, std::thread::hardware_concurrency());
 
@@ -28,6 +31,13 @@ auto gpMain(int argc, char **argv) -> int {
       "single-level-compile",
       "Generate compilation results for single-level codes.");
   singleLevelCompile->add_option("-n,--shots", shots, "Number of shots")
+      ->required();
+  singleLevelCompile->add_option("--code", code, "Code family")
+      ->check(CLI::IsMember({"surface", "bb"}))
+      ->required();
+  singleLevelCompile->add_option("--distances", cli.distances, "Code distances")
+      ->delimiter(',')
+      ->check(CLI::PositiveNumber)
       ->required();
 
   auto *singleLevelDecode =
@@ -38,11 +48,22 @@ auto gpMain(int argc, char **argv) -> int {
   singleLevelDecode
       ->add_option("-j,--threads", threads, "Number of decode threads")
       ->capture_default_str();
+  singleLevelDecode->add_option("--code", code, "Code family")
+      ->check(CLI::IsMember({"surface", "bb"}))
+      ->required();
+  singleLevelDecode->add_option("--distances", cli.distances, "Code distances")
+      ->delimiter(',')
+      ->check(CLI::PositiveNumber)
+      ->required();
 
   auto *multiLevelCompile =
       app.add_subcommand("multi-level-compile",
                          "Generate compilation results for multi-level codes.");
   multiLevelCompile->add_option("-n,--shots", shots, "Number of shots")
+      ->required();
+  multiLevelCompile->add_option("--distances", cli.distances, "Code distances")
+      ->delimiter(',')
+      ->check(CLI::PositiveNumber)
       ->required();
 
   auto *multiLevelDecode = app.add_subcommand(
@@ -52,20 +73,26 @@ auto gpMain(int argc, char **argv) -> int {
   multiLevelDecode
       ->add_option("-j,--threads", threads, "Number of decode threads")
       ->capture_default_str();
+  multiLevelDecode->add_option("--distances", cli.distances, "Code distances")
+      ->delimiter(',')
+      ->check(CLI::PositiveNumber)
+      ->required();
 
   CLI11_PARSE(app, argc, argv);
 
+  cli.codeType = code == "bb" ? CodeType::BB : CodeType::Surface;
+
   if (*singleLevelCompile) {
-    return CUDACli::singleLevelCompile(shots);
+    return cli.singleLevelCompile(shots);
   }
   if (*singleLevelDecode) {
-    return CUDACli::singleLevelDecode(shots, threads);
+    return cli.singleLevelDecode(shots, threads);
   }
   if (*multiLevelCompile) {
-    return CUDACli::multiLevelCompile(shots);
+    return cli.multiLevelCompile(shots);
   }
   if (*multiLevelDecode) {
-    return CUDACli::multiLevelDecode(shots, threads);
+    return cli.multiLevelDecode(shots, threads);
   }
 
   std::cerr << "No matching subcommand.\n";
